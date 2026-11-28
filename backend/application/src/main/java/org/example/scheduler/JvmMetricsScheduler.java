@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class JvmMetricsScheduler {
     private static final Logger log = LoggerFactory.getLogger(JvmMetricsScheduler.class);
-    private static final long MB = 1024 * 1024;
+    private static final long MB = (long) 1024 * 1024;
 
     record JvmMetrics(long heapUsedMb,
                       long heapCommittedMb,
