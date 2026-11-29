@@ -119,7 +119,7 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
         }
         try {
             return image.getBytes();
-        } catch (IOException e) {
+        } catch (IOException _) {
             throw new InvalidImageException("Image could not be read");
         }
     }

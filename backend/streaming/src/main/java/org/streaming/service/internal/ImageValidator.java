@@ -48,7 +48,7 @@ public class ImageValidator {
         try {
             var parsed = MimeTypeUtils.parseMimeType(contentType);
             return new MimeType(parsed.getType(), parsed.getSubtype());
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             throw new InvalidImageException("Unknown content type " + contentType);
         }
     }
