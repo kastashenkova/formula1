@@ -8,6 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.util.MimeType;
 import org.springframework.web.multipart.MultipartFile;
@@ -15,6 +18,7 @@ import org.streaming.dto.CarAnalysisResponseDto;
 import org.streaming.dto.CarRecognition;
 import org.streaming.entity.CarAnalysisEntity;
 import org.streaming.enums.AnalysisStatus;
+import org.streaming.enums.F1Team;
 import org.streaming.exception.InvalidImageException;
 import org.streaming.exception.InvalidModelOutputException;
 import org.streaming.repository.CarAnalysisRepository;
@@ -86,7 +90,33 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
         log.info("Car analysis {} finished with {} ({} ms): team={}",
                 saved.getId(), status, processingTimeMs, recognition.team());
 
-        return CarAnalysisResponseDto.fromEntity(saved, recognition);
+        return CarAnalysisResponseDto.fromEntityAndResult(saved, recognition);
+    }
+
+    @Override
+    public Page<CarAnalysisResponseDto> getAnalyzes(
+            AnalysisStatus status,
+            F1Team team,
+            String driver,
+            Pageable pageable) {
+        Specification<CarAnalysisEntity> specification = Specification.unrestricted();
+
+        if (status != null) {
+            specification = specification.and((root, query, cb) -> cb.equal(root.get("status"), status));
+        }
+
+        if (team != null) {
+            specification = specification.and((root, query, cb) -> cb.equal(root.get("team"), team));
+        }
+
+        if (driver != null && !driver.isBlank()) {
+            String pattern = "%" + driver.trim().toLowerCase() + "%";
+            specification = specification.and((root, query, cb)
+                    -> cb.like(cb.lower(root.get("driver")), pattern));
+        }
+
+        return repository.findAll(specification, pageable)
+                .map(entity -> CarAnalysisResponseDto.fromEntity(entity, jsonMapper));
     }
 
     private CarRecognition recognize(MimeType mimeType, byte[] content) {
