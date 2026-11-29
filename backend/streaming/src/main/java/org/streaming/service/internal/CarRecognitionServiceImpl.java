@@ -3,6 +3,7 @@ package org.streaming.service.internal;
 import jakarta.validation.Validator;
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,7 +82,7 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
                 status,
                 errorMessage,
                 processingTimeMs,
-                LocalDateTime.now()
+                LocalDateTime.now(ZoneId.of("Europe/Kyiv"))
         ));
         log.info("Car analysis {} finished with {} ({} ms): team={}",
                 saved.getId(), status, processingTimeMs, recognition.team());
