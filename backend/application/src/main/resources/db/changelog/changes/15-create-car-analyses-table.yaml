@@ -1,0 +1,82 @@
+databaseChangeLog:
+  - changeSet:
+      id: 15-create-car-analyses-table
+      author: formula1_team
+      changes:
+        - createTable:
+            tableName: car_analyses
+            columns:
+              - column:
+                  name: id
+                  type: uuid
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: file_name
+                  type: varchar(255)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: content_type
+                  type: varchar(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: file_size
+                  type: bigint
+                  constraints:
+                    nullable: false
+              - column:
+                  name: team
+                  type: varchar(30)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: car_number
+                  type: int
+                  constraints:
+                    nullable: true
+              - column:
+                  name: driver
+                  type: varchar(100)
+                  constraints:
+                    nullable: true
+              - column:
+                  name: confidence
+                  type: double precision
+                  constraints:
+                    nullable: false
+              - column:
+                  name: result_json
+                  type: text
+                  constraints:
+                    nullable: false
+              - column:
+                  name: status
+                  type: varchar(20)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: error_message
+                  type: varchar(2048)
+                  constraints:
+                    nullable: true
+              - column:
+                  name: processing_time_ms
+                  type: bigint
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: timestamp
+                  constraints:
+                    nullable: false
+        - createIndex:
+            tableName: car_analyses
+            indexName: idx_car_analyses_team_created_at
+            columns:
+              - column:
+                  name: team
+              - column:
+                  name: created_at

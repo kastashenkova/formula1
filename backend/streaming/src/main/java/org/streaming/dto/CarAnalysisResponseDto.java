@@ -1,0 +1,39 @@
+package org.streaming.dto;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import java.time.LocalDateTime;
+import java.util.UUID;
+import org.streaming.entity.CarAnalysisEntity;
+import org.streaming.enums.AnalysisStatus;
+
+public record CarAnalysisResponseDto(
+        UUID id,
+        @JsonProperty("file_name")
+        String fileName,
+        @JsonProperty("content_type")
+        String contentType,
+        @JsonProperty("file_size")
+        long fileSize,
+        CarRecognition result,
+        AnalysisStatus status,
+        @JsonProperty("error_message")
+        String errorMessage,
+        @JsonProperty("processing_time_ms")
+        long processingTimeMs,
+        @JsonProperty("created_at")
+        LocalDateTime createdAt
+) {
+    public static CarAnalysisResponseDto fromEntity(CarAnalysisEntity entity, CarRecognition result) {
+        return new CarAnalysisResponseDto(
+                entity.getId(),
+                entity.getFileName(),
+                entity.getContentType(),
+                entity.getFileSize(),
+                result,
+                entity.getStatus(),
+                entity.getErrorMessage(),
+                entity.getProcessingTimeMs(),
+                entity.getCreatedAt()
+        );
+    }
+}

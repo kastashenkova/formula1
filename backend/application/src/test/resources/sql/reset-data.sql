@@ -1,1 +1,1 @@
-TRUNCATE TABLE verification_tokens, users, telemetry_points, drivers, races, audit_log, shedlock CASCADE;
+TRUNCATE TABLE verification_tokens, users, telemetry_points, drivers, races, audit_log, shedlock, car_analyses CASCADE;
