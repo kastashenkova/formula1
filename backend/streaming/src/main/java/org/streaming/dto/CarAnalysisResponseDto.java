@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 import org.streaming.entity.CarAnalysisEntity;
 import org.streaming.enums.AnalysisStatus;
+import tools.jackson.databind.json.JsonMapper;
 
 public record CarAnalysisResponseDto(
         UUID id,
@@ -23,13 +24,27 @@ public record CarAnalysisResponseDto(
         @JsonProperty("created_at")
         LocalDateTime createdAt
 ) {
-    public static CarAnalysisResponseDto fromEntity(CarAnalysisEntity entity, CarRecognition result) {
+    public static CarAnalysisResponseDto fromEntityAndResult(CarAnalysisEntity entity, CarRecognition result) {
         return new CarAnalysisResponseDto(
                 entity.getId(),
                 entity.getFileName(),
                 entity.getContentType(),
                 entity.getFileSize(),
                 result,
+                entity.getStatus(),
+                entity.getErrorMessage(),
+                entity.getProcessingTimeMs(),
+                entity.getCreatedAt()
+        );
+    }
+
+    public static CarAnalysisResponseDto fromEntity(CarAnalysisEntity entity, JsonMapper jsonMapper) {
+        return new CarAnalysisResponseDto(
+                entity.getId(),
+                entity.getFileName(),
+                entity.getContentType(),
+                entity.getFileSize(),
+                jsonMapper.readValue(entity.getResultJson(), CarRecognition.class),
                 entity.getStatus(),
                 entity.getErrorMessage(),
                 entity.getProcessingTimeMs(),
