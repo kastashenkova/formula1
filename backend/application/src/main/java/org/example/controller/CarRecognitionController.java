@@ -57,7 +57,9 @@ public class CarRecognitionController {
     @Operation(summary = "Get analyzes",
             description = "Get paginated analysis history with optional filtering by status, team, and driver")
     @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Analyzes list")
+            @ApiResponse(responseCode = "200", description = "Analyzes list"),
+            @ApiResponse(responseCode = "400", description = "Invalid filter parameter, enum value, or sort property",
+                    content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
     public ResponseEntity<Page<CarAnalysisResponseDto>> getHistory(
             @Parameter(description = "Filter by analysis status (SUCCESS or FALLBACK)")
