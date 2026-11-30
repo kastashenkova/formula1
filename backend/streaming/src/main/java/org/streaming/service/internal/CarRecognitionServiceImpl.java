@@ -18,6 +18,7 @@ import org.streaming.dto.CarAnalysisResponseDto;
 import org.streaming.dto.CarRecognition;
 import org.streaming.entity.CarAnalysisEntity;
 import org.streaming.enums.AnalysisStatus;
+import org.streaming.enums.F1Driver;
 import org.streaming.enums.F1Team;
 import org.streaming.exception.InvalidImageException;
 import org.streaming.exception.InvalidModelOutputException;
@@ -97,7 +98,7 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
     public Page<CarAnalysisResponseDto> getAnalyzes(
             AnalysisStatus status,
             F1Team team,
-            String driver,
+            F1Driver driver,
             Pageable pageable) {
         Specification<CarAnalysisEntity> specification = Specification.unrestricted();
 
@@ -109,10 +110,8 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("team"), team));
         }
 
-        if (driver != null && !driver.isBlank()) {
-            String pattern = "%" + driver.trim().toLowerCase() + "%";
-            specification = specification.and((root, query, cb)
-                    -> cb.like(cb.lower(root.get("driver")), pattern));
+        if (driver != null) {
+            specification = specification.and((root, query, cb) -> cb.equal(root.get("driver"), driver));
         }
 
         return repository.findAll(specification, pageable)

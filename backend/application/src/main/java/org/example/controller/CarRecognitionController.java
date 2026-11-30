@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.streaming.dto.CarAnalysisResponseDto;
 import org.streaming.enums.AnalysisStatus;
+import org.streaming.enums.F1Driver;
 import org.streaming.enums.F1Team;
 import org.streaming.service.CarRecognitionService;
 
@@ -67,7 +68,7 @@ public class CarRecognitionController {
             @Parameter(description = "Filter by recognized F1 team")
             @RequestParam(required = false) F1Team team,
             @Parameter(description = "Case-insensitive substring match on driver name")
-            @RequestParam(required = false) String driver,
+            @RequestParam(required = false) F1Driver driver,
             @ParameterObject
             @PageableDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
 
