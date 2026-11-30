@@ -35,3 +35,6 @@ frontend/.firebase/
 frontend/node/
 /backend/application/logs/
 .env
+/Test Results - AuditIntegrationTest.html
+/frontend/package.json
+/logs/application.log
