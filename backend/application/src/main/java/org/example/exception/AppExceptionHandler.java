@@ -47,6 +47,9 @@ public class AppExceptionHandler {
     private static final String CONFLICT_ERROR = "conflict";
     private static final String IDENTITY_MODULE = "identity";
     private static final String STREAMING_MODULE = "streaming";
+    private static final String VALIDATION_FAILED_TITLE = "Validation failed";
+    private static final String VALIDATION_ERROR_REF = "https://api.ukma.edu.ua/errors/validation-error";
+    private static final String ERRORS_PROP = "errors";
 
     private static final Logger log =
             LoggerFactory.getLogger(AppExceptionHandler.class);
@@ -104,8 +107,8 @@ public class AppExceptionHandler {
     ) {
         ProblemDetail pd = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
-                "https://api.ukma.edu.ua/errors/validation-error",
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
                 "Validation failed for one or more fields"
         );
 
@@ -122,7 +125,7 @@ public class AppExceptionHandler {
                                 (first, second) -> first
                         ));
 
-        pd.setProperty("errors", errors);
+        pd.setProperty(ERRORS_PROP, errors);
 
         return pd;
     }
@@ -283,8 +286,8 @@ public class AppExceptionHandler {
     public ProblemDetail handleConstraintViolation(ConstraintViolationException ex) {
         ProblemDetail pd = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
-                "https://api.ukma.edu.ua/errors/validation-error",
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
                 "Validation failed for one or more fields"
         );
 
@@ -299,7 +302,7 @@ public class AppExceptionHandler {
                         (first, second) -> first
                 ));
 
-        pd.setProperty("errors", errors);
+        pd.setProperty(ERRORS_PROP, errors);
 
         return pd;
     }
@@ -308,8 +311,8 @@ public class AppExceptionHandler {
     public ProblemDetail handleParameterViolation(MethodArgumentTypeMismatchException ex) {
         ProblemDetail pd = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
-                "https://api.ukma.edu.ua/errors/validation-error",
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
                 "Invalid request parameter"
         );
 
@@ -334,7 +337,7 @@ public class AppExceptionHandler {
             );
         }
 
-        pd.setProperty("errors", Map.of(ex.getName(), error));
+        pd.setProperty(ERRORS_PROP, Map.of(ex.getName(), error));
 
         return pd;
     }
@@ -363,12 +366,12 @@ public class AppExceptionHandler {
 
         ProblemDetail pd = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
-                "https://api.ukma.edu.ua/errors/validation-error",
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
                 "Invalid property reference"
         );
 
-        pd.setProperty("errors", Map.of(field, message));
+        pd.setProperty(ERRORS_PROP, Map.of(field, message));
 
         return pd;
     }
