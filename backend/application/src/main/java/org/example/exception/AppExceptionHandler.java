@@ -20,6 +20,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.identity.exception.DuplicateUserException;
@@ -32,6 +34,7 @@ import org.processing.exception.DuplicateBatchException;
 import org.streaming.exception.DuplicateRaceException;
 import org.streaming.exception.RaceNotFound;
 import org.streaming.exception.ExternalHTTPError;
+import org.streaming.exception.InvalidImageException;
 
 @RestControllerAdvice(annotations = RestController.class)
 public class AppExceptionHandler {
@@ -123,6 +126,7 @@ public class AppExceptionHandler {
     @ExceptionHandler({
             IllegalArgumentException.class,
             HttpMessageNotReadableException.class,
+            MissingServletRequestPartException.class,
             InvalidTokenException.class,
             InvalidVerificationStrategyException.class
     })
@@ -246,6 +250,28 @@ public class AppExceptionHandler {
                 STREAMING_MODULE,
                 "bad-request",
                 "The external provider is temporarily unavailable"
+        );
+    }
+
+    @ExceptionHandler(InvalidImageException.class)
+    public ProblemDetail handleInvalidImage(InvalidImageException ex) {
+        return buildProblemDetail(
+                HttpStatus.BAD_REQUEST,
+                "Invalid image",
+                "vision",
+                "invalid-image",
+                ex.getMessage()
+        );
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ProblemDetail handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        return buildProblemDetail(
+                HttpStatus.CONTENT_TOO_LARGE,
+                "Invalid image",
+                "vision",
+                "invalid-image",
+                "Image must not be larger than 5 MB"
         );
     }
 
