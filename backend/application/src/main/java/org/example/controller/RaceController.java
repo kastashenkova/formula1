@@ -79,6 +79,8 @@ public class RaceController {
             description = "Get all existing races")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Races list"),
+            @ApiResponse(responseCode = "400", description = "Invalid sort property",
+                    content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
     public ResponseEntity<Page<RaceResponseDto>> getRaces(Pageable pageable) {
         Page<RaceResponseDto> races = raceService.getRaces(pageable);
@@ -104,8 +106,12 @@ public class RaceController {
             description = "Get drivers of the existing race")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Race drivers list"),
+            @ApiResponse(responseCode = "400", description = "Invalid sort property",
+                    content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
-    public Page<DriverResponseDto> getDrivers(@PathVariable UUID id, Pageable pageable) {
-        return raceService.getDrivers(id, pageable);
+    public ResponseEntity<Page<DriverResponseDto>> getDrivers(@PathVariable UUID id, Pageable pageable) {
+        Page<DriverResponseDto> drivers = raceService.getDrivers(id, pageable);
+
+        return ResponseEntity.ok(drivers);
     }
 }

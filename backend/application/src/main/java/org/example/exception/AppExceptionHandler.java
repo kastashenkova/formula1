@@ -3,12 +3,15 @@ package org.example.exception;
 import jakarta.persistence.EntityNotFoundException;
 import java.net.URI;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.stream.Collectors;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.InvalidDataAccessApiUsageException;
+import org.springframework.data.core.PropertyReferenceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -20,6 +23,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -43,6 +47,9 @@ public class AppExceptionHandler {
     private static final String CONFLICT_ERROR = "conflict";
     private static final String IDENTITY_MODULE = "identity";
     private static final String STREAMING_MODULE = "streaming";
+    private static final String VALIDATION_FAILED_TITLE = "Validation failed";
+    private static final String VALIDATION_ERROR_REF = "https://api.ukma.edu.ua/errors/validation-error";
+    private static final String ERRORS_PROP = "errors";
 
     private static final Logger log =
             LoggerFactory.getLogger(AppExceptionHandler.class);
@@ -100,8 +107,8 @@ public class AppExceptionHandler {
     ) {
         ProblemDetail pd = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
-                "https://api.ukma.edu.ua/errors/validation-error",
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
                 "Validation failed for one or more fields"
         );
 
@@ -118,7 +125,7 @@ public class AppExceptionHandler {
                                 (first, second) -> first
                         ));
 
-        pd.setProperty("errors", errors);
+        pd.setProperty(ERRORS_PROP, errors);
 
         return pd;
     }
@@ -279,8 +286,8 @@ public class AppExceptionHandler {
     public ProblemDetail handleConstraintViolation(ConstraintViolationException ex) {
         ProblemDetail pd = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
-                "https://api.ukma.edu.ua/errors/validation-error",
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
                 "Validation failed for one or more fields"
         );
 
@@ -295,7 +302,76 @@ public class AppExceptionHandler {
                         (first, second) -> first
                 ));
 
-        pd.setProperty("errors", errors);
+        pd.setProperty(ERRORS_PROP, errors);
+
+        return pd;
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ProblemDetail handleParameterViolation(MethodArgumentTypeMismatchException ex) {
+        ProblemDetail pd = buildProblemDetail(
+                HttpStatus.BAD_REQUEST,
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
+                "Invalid request parameter"
+        );
+
+        String error;
+        Class<?> requiredType = ex.getRequiredType();
+
+        if (requiredType != null && requiredType.isEnum()) {
+            String allowedValues = Arrays.stream(requiredType.getEnumConstants())
+                    .map(Object::toString)
+                    .collect(Collectors.joining(", "));
+            error = String.format(
+                    "Invalid value '%s' for parameter '%s'. Allowed values: [%s]",
+                    ex.getValue(),
+                    ex.getName(),
+                    allowedValues
+            );
+        } else {
+            error = String.format(
+                    "Invalid value '%s' for parameter '%s'",
+                    ex.getValue(),
+                    ex.getName()
+            );
+        }
+
+        pd.setProperty(ERRORS_PROP, Map.of(ex.getName(), error));
+
+        return pd;
+    }
+
+    @ExceptionHandler({
+            PropertyReferenceException.class,
+            InvalidDataAccessApiUsageException.class
+    })
+    public ProblemDetail handlePropertyReferenceViolation(Exception ex) {
+        String field = "sort";
+        String message;
+
+        if (ex instanceof PropertyReferenceException pre) {
+            field = pre.getPropertyName();
+            pre.getMessage();
+            message = pre.getMessage();
+        } else if (ex.getCause() instanceof PropertyReferenceException pre) {
+            field = pre.getPropertyName();
+            pre.getMessage();
+            message = pre.getMessage();
+        } else if (ex.getMessage() != null && ex.getMessage().contains("Could not resolve attribute")) {
+            message = ex.getMessage();
+        } else {
+            throw (RuntimeException) ex;
+        }
+
+        ProblemDetail pd = buildProblemDetail(
+                HttpStatus.BAD_REQUEST,
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
+                "Invalid property reference"
+        );
+
+        pd.setProperty(ERRORS_PROP, Map.of(field, message));
 
         return pd;
     }
