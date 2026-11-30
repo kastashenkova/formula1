@@ -111,7 +111,8 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
         }
 
         if (driver != null) {
-            specification = specification.and((root, query, cb) -> cb.equal(root.get("driver"), driver));
+            specification = specification.and((root, query, cb) ->
+                    cb.equal(cb.lower(root.get("driver")), driver.getFullName().toLowerCase()));
         }
 
         return repository.findAll(specification, pageable)

@@ -67,7 +67,7 @@ public class CarRecognitionController {
             @RequestParam(required = false) AnalysisStatus status,
             @Parameter(description = "Filter by recognized F1 team")
             @RequestParam(required = false) F1Team team,
-            @Parameter(description = "Case-insensitive substring match on driver name")
+            @Parameter(description = "Filter by recognized driver name")
             @RequestParam(required = false) F1Driver driver,
             @ParameterObject
             @PageableDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
