@@ -15,7 +15,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import lombok.Getter;
+import lombok.Setter;
 
+@Getter
+@Setter
 @Entity
 @Table(name = "drivers")
 public class DriverEntity {
@@ -39,46 +43,6 @@ public class DriverEntity {
     public DriverEntity(Long driverNumber, String fullName) {
         this.driverNumber = driverNumber;
         this.fullName = fullName;
-    }
-
-    public UUID getId() {
-        return id;
-    }
-
-    public void setId(UUID id) {
-        this.id = id;
-    }
-
-    public Long getDriverNumber() {
-        return driverNumber;
-    }
-
-    public void setDriverNumber(Long driverNumber) {
-        this.driverNumber = driverNumber;
-    }
-
-    public String getFullName() {
-        return fullName;
-    }
-
-    public void setFullName(String fullName) {
-        this.fullName = fullName;
-    }
-
-    public RaceEntity getRace() {
-        return race;
-    }
-
-    public void setRace(RaceEntity race) {
-        this.race = race;
-    }
-
-    public List<TelemetryPointEntity> getTelemetryPoints() {
-        return telemetryPoints;
-    }
-
-    public void setTelemetryPoints(List<TelemetryPointEntity> telemetryPoints) {
-        this.telemetryPoints = telemetryPoints;
     }
 
     public void addTelemetryPoint(TelemetryPointEntity telemetryPointEntity) {

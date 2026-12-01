@@ -36,7 +36,7 @@ public class SecurityConfig {
     @Value("${server.servlet.session.cookie.name}")
     private String sessionId;
 
-    @Value(("${app.frontend.url}"))
+    @Value("${app.frontend.url}")
     private String frontendUrl;
 
     public SecurityConfig(CustomUserDetailsService userDetailsService,
@@ -62,7 +62,7 @@ public class SecurityConfig {
     @Order(2)
     public SecurityFilterChain apiFilterChain(HttpSecurity http, AuthHandler authEntryPoint) throws Exception {
         return http
-                .securityMatcher("/api/**")
+                .securityMatcher("/api/**", "/ws/**")
                 .exceptionHandling(
                         ex -> ex
                                 .authenticationEntryPoint(authEntryPoint)
@@ -79,7 +79,8 @@ public class SecurityConfig {
                                         "/api/users/registration",
                                         "/api/users/confirmation",
                                         "/api/users/login",
-                                        "/error")
+                                        "/error",
+                                        "/ws/**")
                                 .permitAll()
                                 .anyRequest()
                                 .authenticated()
@@ -135,8 +136,8 @@ public class SecurityConfig {
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
-        var config = new CorsConfiguration()
-                .setAllowedOriginPatterns(List.of(frontendUrl));
+        var config = new CorsConfiguration();
+        config.setAllowedOriginPatterns(List.of(frontendUrl));
         config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         config.setAllowCredentials(true);
