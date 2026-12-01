@@ -47,33 +47,8 @@ public class TelemetryStreamServiceImpl implements TelemetryStreamService {
             return;
         }
 
-        switch (controlDto.action()) {
-            case START -> start(raceId,
-                    controlDto.speed() != null && controlDto.speed() > 0 ? controlDto.speed() : 1.0);
-
-            case PAUSE -> {
-                PlaybackSession s = sessions.get(raceId);
-                if (s != null) {
-                    s.paused.set(true);
-                }
-            }
-
-            case RESUME -> {
-                PlaybackSession s = sessions.get(raceId);
-                if (s != null) {
-                    s.paused.set(false);
-                }
-            }
-
-            case STOP -> stop(raceId);
-
-            case SET_SPEED -> {
-                PlaybackSession s = sessions.get(raceId);
-                if (s != null && controlDto.speed() != null && controlDto.speed() > 0) {
-                    s.speed.set(controlDto.speed());
-                    reschedule(raceId, s);
-                }
-            }
+        if (controlDto.action() == StreamControlDto.Action.START) {
+            start(raceId);
         }
     }
 
@@ -85,7 +60,7 @@ public class TelemetryStreamServiceImpl implements TelemetryStreamService {
         }
     }
 
-    private void start(UUID raceId, double initialSpeed) {
+    private void start(UUID raceId) {
         stop(raceId);
 
         List<TelemetryPointProjection> points = telemetryRepository.findAllByRaceIdOrdered(raceId);
@@ -127,7 +102,7 @@ public class TelemetryStreamServiceImpl implements TelemetryStreamService {
             ));
         }
 
-        PlaybackSession session = new PlaybackSession(frames, initialSpeed);
+        PlaybackSession session = new PlaybackSession(frames, 1.0);
         PlaybackSession previous = sessions.put(raceId, session);
         if (previous != null) {
             previous.cancel();
