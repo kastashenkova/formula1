@@ -15,4 +15,12 @@ export interface TelemetryFrame {
     drivers: DriverPosition[];
 }
 
-export type StreamAction = 'START' | 'PAUSE' | 'RESUME' | 'STOP' | 'SET_SPEED';
+export interface TelemetryChunk {
+    raceId: string;
+    page: number;
+    size: number;
+    totalPages: number;
+    totalElements: number;
+    last: boolean;
+    frames: TelemetryFrame[];
+}
