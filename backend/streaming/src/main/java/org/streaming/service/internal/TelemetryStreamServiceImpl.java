@@ -74,23 +74,17 @@ public class TelemetryStreamServiceImpl implements TelemetryStreamService {
         var iterator = queue.iterator();
         while (iterator.hasNext()) {
             PendingPoll pending = iterator.next();
-            if (event.status() == RaceImportedEvent.Status.FAILED) {
-                iterator.remove();
-                pending.result().setResult(ResponseEntity.unprocessableContent().build());
-                continue;
-            }
-
             if (pending.result().isSetOrExpired()) {
                 iterator.remove();
-                continue;
-            }
-
-            TelemetryChunkResponseDto chunk = getTelemetryChunk(event.raceId(),
-                    pending.requestDto);
-
-            if (!chunk.frames().isEmpty() || chunk.totalElements() > 0) {
+            } else if (event.status() == RaceImportedEvent.Status.FAILED) {
                 iterator.remove();
-                pending.result().setResult(ResponseEntity.ok(chunk));
+                pending.result().setResult(ResponseEntity.unprocessableContent().build());
+            } else {
+                TelemetryChunkResponseDto chunk = getTelemetryChunk(event.raceId(), pending.requestDto);
+                if (!chunk.frames().isEmpty() || chunk.totalElements() > 0) {
+                    iterator.remove();
+                    pending.result().setResult(ResponseEntity.ok(chunk));
+                }
             }
         }
     }
