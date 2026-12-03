@@ -1,4 +1,4 @@
-package org.streaming.dto.streaming;
+package org.streaming.dto.telemetry;
 
 import java.util.UUID;
 

@@ -7,7 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import org.streaming.dto.streaming.TelemetryPointProjection;
+import org.streaming.dto.telemetry.TelemetryPointProjection;
 import org.streaming.entity.TelemetryPointEntity;
 
 public interface TelemetryPointRepository extends JpaRepository<TelemetryPointEntity, UUID> {
@@ -29,7 +29,7 @@ public interface TelemetryPointRepository extends JpaRepository<TelemetryPointEn
                            p.timestamp AS timestamp
                     FROM TelemetryPointEntity p
                     WHERE p.driver.race.raceId = :raceId
-                    ORDER BY p.timestamp ASC
+                    ORDER BY p.timestamp, p.id ASC
                     """,
             countQuery = """
                     SELECT COUNT(p)

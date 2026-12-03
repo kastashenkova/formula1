@@ -1,9 +1,9 @@
-package org.streaming.dto.streaming;
+package org.streaming.dto.telemetry;
 
 import java.util.List;
 import java.util.UUID;
 
-public record TelemetryChunkDto(
+public record TelemetryChunkResponseDto(
         UUID raceId,
         int page,
         int size,
