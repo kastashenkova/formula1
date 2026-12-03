@@ -62,7 +62,7 @@ public class SecurityConfig {
     @Order(2)
     public SecurityFilterChain apiFilterChain(HttpSecurity http, AuthHandler authEntryPoint) throws Exception {
         return http
-                .securityMatcher("/api/**", "/ws/**")
+                .securityMatcher("/api/**")
                 .exceptionHandling(
                         ex -> ex
                                 .authenticationEntryPoint(authEntryPoint)
