@@ -79,8 +79,7 @@ public class SecurityConfig {
                                         "/api/users/registration",
                                         "/api/users/confirmation",
                                         "/api/users/login",
-                                        "/error",
-                                        "/ws/**")
+                                        "/error")
                                 .permitAll()
                                 .anyRequest()
                                 .authenticated()

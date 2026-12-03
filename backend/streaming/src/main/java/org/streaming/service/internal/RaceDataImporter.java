@@ -1,7 +1,9 @@
 package org.streaming.service.internal;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,6 +30,7 @@ public class RaceDataImporter {
     private final DriverRepository driverRepository;
     private final TransactionTemplate transactionTemplate;
     private final long requestDelayMs;
+    private final Set<UUID> importingRaces = ConcurrentHashMap.newKeySet();
 
     public RaceDataImporter(RaceHTTPClient raceHTTPClient,
                             RaceRepository raceRepository,
@@ -41,24 +44,35 @@ public class RaceDataImporter {
         this.requestDelayMs = requestDelayMs;
     }
 
+    public boolean isImporting(UUID raceId) {
+        return importingRaces.contains(raceId);
+    }
+
     public void importRaceData(UUID raceId, Integer sessionKey) {
-        List<DriverApiResponseDto> drivers = raceHTTPClient.fetchDrivers(sessionKey);
-        long totalPoints = 0;
+        importingRaces.add(raceId);
 
-        for (DriverApiResponseDto driver : drivers) {
-            pause();
-            List<LocationApiResponseDto> locations = raceHTTPClient.fetchLocations(sessionKey, driver.driverNumber());
-            totalPoints += locations.size();
+        try {
+            List<DriverApiResponseDto> drivers = raceHTTPClient.fetchDrivers(sessionKey);
+            long totalPoints = 0;
 
-            // One transaction per driver keeps the persistence context small (~25k points per driver)
-            transactionTemplate.executeWithoutResult(status -> saveDriver(raceId, driver, locations));
+            for (DriverApiResponseDto driver : drivers) {
+                pause();
+                List<LocationApiResponseDto> locations = raceHTTPClient.fetchLocations(sessionKey, driver.driverNumber());
+                totalPoints += locations.size();
 
-            log.info("Imported driver {} with {} telemetry points for race {}",
-                    driver.driverNumber(), locations.size(), raceId);
+                // One transaction per driver keeps the persistence context small (~25k points per driver)
+                transactionTemplate.executeWithoutResult(status -> saveDriver(raceId, driver, locations));
+
+                log.info("Imported driver {} with {} telemetry points for race {}",
+                        driver.driverNumber(), locations.size(), raceId);
+            }
+
+            log.info("Fetched {} telemetry points for {} drivers of race {} (session {})",
+                    totalPoints, drivers.size(), raceId, sessionKey);
+
+        } finally {
+            importingRaces.remove(raceId);
         }
-
-        log.info("Fetched {} telemetry points for {} drivers of race {} (session {})",
-                totalPoints, drivers.size(), raceId, sessionKey);
     }
 
     private void saveDriver(UUID raceId, DriverApiResponseDto driver, List<LocationApiResponseDto> locations) {
