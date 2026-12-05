@@ -2,10 +2,9 @@ package org.streaming.service.internal;
 
 import jakarta.persistence.EntityNotFoundException;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.streaming.dto.TelemetryPointResponseDto;
@@ -21,22 +20,27 @@ public class TelemetryServiceImpl implements TelemetryService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<TelemetryPointResponseDto> getTelemetryPoints(
+    public List<TelemetryPointResponseDto> getTelemetryPoints(
             UUID raceId,
             LocalDateTime from,
-            LocalDateTime to,
-            Pageable pageable
+            Double duration
     ) {
-        if (from != null && to != null && from.isAfter(to)) {
-            throw new IllegalArgumentException("'from' timestamp must not be after 'to' timestamp");
+        if (duration != null && from == null) {
+            throw new IllegalArgumentException("'from' parameter is required when 'duration' is specified");
         }
 
         if (!raceRepository.existsById(raceId)) {
-            throw new EntityNotFoundException("Race with id: " + raceId + " not found");
+            throw new EntityNotFoundException(String.format("Race with id %s not found", raceId));
         }
 
+        LocalDateTime to = (from != null && duration != null)
+                ? from.plusNanos(Math.round(duration * 1_000_000_000L))
+                : null;
+
         return telemetryRepository
-                .findPageByRaceIdAndTimestampBetween(raceId, from, to, pageable)
-                .map(TelemetryPointResponseDto::fromEntity);
+                .findAllByRaceIdAndTimestampBetween(raceId, from, to)
+                .stream()
+                .map(TelemetryPointResponseDto::fromEntity)
+                .toList();
     }
 }
