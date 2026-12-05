@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.streaming.dto.TelemetryPointResponseDto;
 import org.streaming.entity.TelemetryPointEntity;
 
 @Repository
@@ -34,7 +35,7 @@ public interface TelemetryPointRepository extends JpaRepository<TelemetryPointEn
           AND p.timestamp < :to
         ORDER BY p.timestamp ASC, p.id ASC
         """)
-    List<TelemetryPointEntity> findAllByRaceIdAndTimestampBetween(
+    List<TelemetryPointResponseDto> findAllByRaceIdAndTimestampBetween(
             @Param("raceId") UUID raceId,
             @Param("from") LocalDateTime from,
             @Param("to") LocalDateTime to

@@ -31,10 +31,6 @@ public class TelemetryServiceImpl implements TelemetryService {
 
         LocalDateTime to = from.plusNanos(Math.round(duration * 1_000_000_000L));
 
-        return telemetryRepository
-                .findAllByRaceIdAndTimestampBetween(raceId, from, to)
-                .stream()
-                .map(TelemetryPointResponseDto::fromEntity)
-                .toList();
+        return telemetryRepository.findAllByRaceIdAndTimestampBetween(raceId, from, to);
     }
 }
