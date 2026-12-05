@@ -57,7 +57,7 @@ public class RaceAPIE2EIT {
                         }
                       """)
                 .exchange()
-                .expectStatus().isCreated()
+                .expectStatus().isAccepted()
                 .expectBody(RaceImportResponseDto.class)
                 .returnResult()
                 .getResponseBody();

@@ -45,7 +45,7 @@ public class RaceController {
             description = "Create a new race")
     @PreAuthorize("hasRole('ADMIN')")
     @ApiResponses({
-            @ApiResponse(responseCode = "201", description = "Race created with drivers and telemetry imported from OpenF1"),
+            @ApiResponse(responseCode = "202", description = "Race created, import started"),
             @ApiResponse(responseCode = "200", description = "Race already exists, its id is returned"),
             @ApiResponse(responseCode = "400", description = "Invalid data request", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "404", description = "Race is not found in OpenF1", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
@@ -63,7 +63,7 @@ public class RaceController {
                 .buildAndExpand(created.raceId())
                 .toUri();
 
-        return ResponseEntity.created(location).body(created);
+        return ResponseEntity.accepted().location(location).body(created);
     }
 
     @GetMapping("/{id}")
