@@ -10,13 +10,4 @@ public record TelemetryPointResponseDto(
         Integer y,
         LocalDateTime timestamp
 ) {
-    public static TelemetryPointResponseDto fromEntity(TelemetryPointEntity entity) {
-        DriverEntity driver = entity.getDriver();
-        return new TelemetryPointResponseDto(
-                driver.getDriverNumber(),
-                entity.getX(),
-                entity.getY(),
-                entity.getTimestamp()
-        );
-    }
 }
