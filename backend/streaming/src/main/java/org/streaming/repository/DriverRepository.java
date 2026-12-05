@@ -1,5 +1,6 @@
 package org.streaming.repository;
 
+import java.util.List;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -14,6 +15,8 @@ import org.streaming.entity.RaceEntity;
 @Repository
 public interface DriverRepository extends JpaRepository<DriverEntity, UUID> {
     Page<DriverEntity> findByRaceOrderByFullName(RaceEntity race, Pageable pageable);
+
+    List<DriverEntity> findAllByRaceRaceIdOrderByDriverNumber(UUID raceId);
 
     @Modifying
     @Query("DELETE FROM DriverEntity d WHERE d.race.raceId = :raceId")
