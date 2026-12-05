@@ -25,17 +25,15 @@ public class TelemetryServiceImpl implements TelemetryService {
             LocalDateTime from,
             Double duration
     ) {
-        if (duration != null && from == null) {
-            throw new IllegalArgumentException("'from' parameter is required when 'duration' is specified");
+        if (duration == null || from == null) {
+            throw new IllegalArgumentException("All parameters are required");
         }
 
         if (!raceRepository.existsById(raceId)) {
             throw new EntityNotFoundException(String.format("Race with id %s not found", raceId));
         }
 
-        LocalDateTime to = (from != null && duration != null)
-                ? from.plusNanos(Math.round(duration * 1_000_000_000L))
-                : null;
+        LocalDateTime to = from.plusNanos(Math.round(duration * 1_000_000_000L));
 
         return telemetryRepository
                 .findAllByRaceIdAndTimestampBetween(raceId, from, to)

@@ -1,8 +1,5 @@
 package org.example.controller;
 
-import java.time.LocalDateTime;
-import java.util.List;
-import java.util.UUID;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -11,12 +8,18 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Positive;
-import org.springframework.boot.context.properties.bind.DefaultValue;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.streaming.dto.TelemetryPointResponseDto;
 import org.streaming.service.TelemetryService;
 
@@ -34,7 +37,7 @@ public class TelemetryController {
 
     @GetMapping
     @Operation(summary = "Get telemetry points",
-            description = "Get telemetry points for a race within an optional time range")
+            description = "Get telemetry points for a race starting from a given timestamp within a duration window")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Telemetry points list"),
             @ApiResponse(responseCode = "400", description = "Invalid time range or duration parameter",
@@ -44,8 +47,8 @@ public class TelemetryController {
     })
     public ResponseEntity<List<TelemetryPointResponseDto>> getTelemetryPoints(
             @PathVariable UUID raceId,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
-            @RequestParam(required = false) @Positive @DecimalMax("60.0") @DefaultValue("10.0") Double duration
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
+            @RequestParam(defaultValue = "10.0") @Positive @DecimalMax("60.0") Double duration
     ) {
         return ResponseEntity.ok(telemetryService.getTelemetryPoints(raceId, from, duration));
     }
