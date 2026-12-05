@@ -21,9 +21,14 @@ public interface TelemetryPointRepository extends JpaRepository<TelemetryPointEn
     void deleteAllByRaceId(@Param("raceId") UUID raceId);
 
     @Query("""
-        SELECT p
+        SELECT new org.streaming.dto.TelemetryPointResponseDto(
+            d.driverNumber,
+            p.x,
+            p.y,
+            p.timestamp
+        )
         FROM TelemetryPointEntity p
-        JOIN FETCH p.driver d
+        JOIN p.driver d
         WHERE d.race.raceId = :raceId
           AND p.timestamp >= :from
           AND p.timestamp < :to
