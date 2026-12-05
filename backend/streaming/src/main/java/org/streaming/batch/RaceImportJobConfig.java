@@ -7,7 +7,6 @@ import org.springframework.batch.core.job.builder.JobBuilder;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
-import org.springframework.batch.infrastructure.support.transaction.ResourcelessTransactionManager;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.batch.autoconfigure.BatchTaskExecutor;
 import org.springframework.context.annotation.Bean;
@@ -15,7 +14,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.streaming.clients.RaceHTTPClient;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.RaceRepository;
@@ -57,9 +55,26 @@ public class RaceImportJobConfig {
     }
 
     @Bean
-    public Step importTelemetryStep(JobRepository jobRepository, DriverTelemetryTasklet driverTelemetryTasklet) {
+    public Step importTelemetryStep(JobRepository jobRepository,
+                                    Step importDriverTelemetryStep,
+                                    DriverPartitioner driverPartitioner,
+                                    @Value("${app.race-import.driver-concurrency:1}") int driverConcurrency) {
+        var driverExecutor = new SimpleAsyncTaskExecutor("driver-import-");
+        driverExecutor.setConcurrencyLimit(driverConcurrency);
+
         return new StepBuilder("importTelemetryStep", jobRepository)
-                .tasklet(driverTelemetryTasklet, new ResourcelessTransactionManager())
+                .partitioner("importDriverTelemetryStep", driverPartitioner)
+                .step(importDriverTelemetryStep)
+                .taskExecutor(driverExecutor)
+                .build();
+    }
+
+    @Bean
+    public Step importDriverTelemetryStep(JobRepository jobRepository,
+                                          PlatformTransactionManager transactionManager,
+                                          DriverTelemetryTasklet driverTelemetryTasklet) {
+        return new StepBuilder("importDriverTelemetryStep", jobRepository)
+                .tasklet(driverTelemetryTasklet, transactionManager)
                 .build();
     }
 
@@ -76,14 +91,21 @@ public class RaceImportJobConfig {
 
     @Bean
     @StepScope
+    public DriverPartitioner driverPartitioner(DriverRepository driverRepository,
+                                               @Value("#{jobParameters['" + RACE_ID + "']}") String raceId) {
+        return new DriverPartitioner(driverRepository, UUID.fromString(raceId));
+    }
+
+    @Bean
+    @StepScope
     public DriverTelemetryTasklet driverTelemetryTasklet(
             RaceHTTPClient raceHTTPClient,
             DriverRepository driverRepository,
-            TransactionTemplate transactionTemplate,
-            @Value("#{jobParameters['" + RACE_ID + "']}") String raceId,
             @Value("#{jobParameters['" + SESSION_KEY + "']}") Long sessionKey,
+            @Value("#{stepExecutionContext['" + DriverPartitioner.DRIVER_ID + "']}") String driverId,
+            @Value("#{stepExecutionContext['" + DriverPartitioner.DRIVER_NUMBER + "']}") Long driverNumber,
             @Value("${openf1.request-delay-ms:400}") long requestDelayMs) {
-        return new DriverTelemetryTasklet(raceHTTPClient, driverRepository, transactionTemplate,
-                UUID.fromString(raceId), sessionKey.intValue(), requestDelayMs);
+        return new DriverTelemetryTasklet(raceHTTPClient, driverRepository, sessionKey.intValue(),
+                UUID.fromString(driverId), driverNumber, requestDelayMs);
     }
 }
