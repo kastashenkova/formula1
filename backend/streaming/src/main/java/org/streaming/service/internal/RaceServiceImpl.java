@@ -3,6 +3,7 @@ package org.streaming.service.internal;
 import jakarta.persistence.EntityNotFoundException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Optional;
 import java.util.UUID;
 import org.audit.AuditAction;
 import org.slf4j.Logger;
@@ -19,6 +20,7 @@ import org.springframework.validation.annotation.Validated;
 import org.streaming.clients.RaceHTTPClient;
 import org.streaming.dto.DriverResponseDto;
 import org.streaming.dto.RaceApiResponseDto;
+import org.streaming.dto.RaceImportResponseDto;
 import org.streaming.dto.RaceImportedEvent;
 import org.streaming.dto.RaceRequestDto;
 import org.streaming.dto.RaceResponseDto;
@@ -83,16 +85,14 @@ public class RaceServiceImpl implements RaceService {
     @Override
     @AuditAction(action = "RACE_CREATION")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public RaceResponseDto addRace(RaceRequestDto raceRequestDto, String requestedBy) {
+    public RaceImportResponseDto addRace(RaceRequestDto raceRequestDto, String requestedBy) {
         RaceApiResponseDto session = raceHTTPClient.fetchSession(raceRequestDto.year(), raceRequestDto.raceName())
                 .orElseThrow(() -> new RaceNotFound(String.format("Race in %s in %d is not found",
                         raceRequestDto.raceName(), raceRequestDto.year())));
 
-        String duplicateMessage = String.format("Race in %s in %d already exists",
-                raceRequestDto.raceName(), raceRequestDto.year());
-
-        if (raceRepository.existsBySessionKey(session.sessionKey())) {
-            throw new DuplicateRaceException(duplicateMessage);
+        Optional<RaceEntity> existing = raceRepository.findBySessionKey(session.sessionKey());
+        if (existing.isPresent()) {
+            return RaceImportResponseDto.existing(existing.get());
         }
 
         LocalDateTime raceDate = session.startDate().withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
@@ -100,8 +100,10 @@ public class RaceServiceImpl implements RaceService {
         try {
             saved = raceRepository.save(new RaceEntity(raceRequestDto.raceName(), raceDate, session.sessionKey()));
         } catch (DataIntegrityViolationException _) {
-            // Concurrent request saved the same session between the check and the insert
-            throw new DuplicateRaceException(duplicateMessage);
+            return raceRepository.findBySessionKey(session.sessionKey())
+                    .map(RaceImportResponseDto::existing)
+                    .orElseThrow(() -> new DuplicateRaceException(String.format("Race in %s in %d already exists",
+                            raceRequestDto.raceName(), raceRequestDto.year())));
         }
 
         log.info("Created race {}, importing data for session {}", saved.getRaceId(), session.sessionKey());
@@ -118,7 +120,7 @@ public class RaceServiceImpl implements RaceService {
 
         publish(RaceImportedEvent.success(saved.getRaceId(), saved.getRaceName(), raceDate, requestedBy));
 
-        return RaceResponseDto.fromEntity(saved);
+        return RaceImportResponseDto.created(saved);
     }
 
     // Module listeners run only after commit, and the publication is stored in the same transaction

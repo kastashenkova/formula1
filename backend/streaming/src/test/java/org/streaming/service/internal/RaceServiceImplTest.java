@@ -24,11 +24,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.streaming.clients.RaceHTTPClient;
 import org.streaming.dto.RaceApiResponseDto;
+import org.streaming.dto.RaceImportResponseDto;
 import org.streaming.dto.RaceImportedEvent;
 import org.streaming.dto.RaceRequestDto;
-import org.streaming.dto.RaceResponseDto;
 import org.streaming.entity.RaceEntity;
-import org.streaming.exception.DuplicateRaceException;
 import org.streaming.exception.ExternalHTTPError;
 import org.streaming.exception.RaceNotFound;
 import org.streaming.repository.DriverRepository;
@@ -81,12 +80,13 @@ class RaceServiceImplTest {
             return race;
         });
 
-        RaceResponseDto response = service.addRace(REQUEST, REQUESTED_BY);
+        RaceImportResponseDto response = service.addRace(REQUEST, REQUESTED_BY);
 
         ArgumentCaptor<RaceEntity> captor = ArgumentCaptor.forClass(RaceEntity.class);
         verify(raceRepository).save(captor.capture());
         assertThat(captor.getValue().getSessionKey()).isEqualTo(9523);
-        assertThat(response).isEqualTo(new RaceResponseDto(raceId, "Monaco", LocalDateTime.of(2024, 5, 26, 13, 0)));
+        assertThat(response).isEqualTo(
+                new RaceImportResponseDto(raceId, 9523, "Monaco", LocalDateTime.of(2024, 5, 26, 13, 0), false));
         verify(raceDataImporter).importRaceData(raceId, 9523);
         verify(eventPublisher).publishEvent(
                 RaceImportedEvent.success(raceId, "Monaco", LocalDateTime.of(2024, 5, 26, 13, 0), REQUESTED_BY));
@@ -102,12 +102,15 @@ class RaceServiceImplTest {
     }
 
     @Test
-    void addRace_ShouldThrowDuplicate_WhenSessionAlreadyImported() {
+    void addRace_ShouldReturnExistingRace_WhenSessionAlreadyImported() {
+        RaceEntity existing = existingRace();
         when(raceHTTPClient.fetchSession(2024, "Monaco")).thenReturn(Optional.of(SESSION));
-        when(raceRepository.existsBySessionKey(9523)).thenReturn(true);
+        when(raceRepository.findBySessionKey(9523)).thenReturn(Optional.of(existing));
 
-        assertThrows(DuplicateRaceException.class, () -> service.addRace(REQUEST, REQUESTED_BY));
+        RaceImportResponseDto response = service.addRace(REQUEST, REQUESTED_BY);
 
+        assertThat(response.alreadyExists()).isTrue();
+        assertThat(response.raceId()).isEqualTo(existing.getRaceId());
         verify(raceRepository, never()).save(any());
     }
 
@@ -130,13 +133,23 @@ class RaceServiceImplTest {
     }
 
     @Test
-    void addRace_ShouldThrowDuplicate_WhenConcurrentRequestInsertedSameSession() {
+    void addRace_ShouldReturnExistingRace_WhenConcurrentRequestInsertedSameSession() {
+        RaceEntity existing = existingRace();
         when(raceHTTPClient.fetchSession(2024, "Monaco")).thenReturn(Optional.of(SESSION));
+        when(raceRepository.findBySessionKey(9523)).thenReturn(Optional.empty(), Optional.of(existing));
         when(raceRepository.save(any(RaceEntity.class)))
                 .thenThrow(new DataIntegrityViolationException("uk_races_session_key"));
 
-        assertThrows(DuplicateRaceException.class, () -> service.addRace(REQUEST, REQUESTED_BY));
+        RaceImportResponseDto response = service.addRace(REQUEST, REQUESTED_BY);
 
+        assertThat(response.alreadyExists()).isTrue();
+        assertThat(response.raceId()).isEqualTo(existing.getRaceId());
         verify(raceDataImporter, never()).importRaceData(any(), any());
+    }
+
+    private static RaceEntity existingRace() {
+        RaceEntity race = new RaceEntity("Monaco", LocalDateTime.of(2024, 5, 26, 13, 0), 9523);
+        race.setRaceId(UUID.randomUUID());
+        return race;
     }
 }

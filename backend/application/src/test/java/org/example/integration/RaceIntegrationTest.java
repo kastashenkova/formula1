@@ -112,7 +112,7 @@ public class RaceIntegrationTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
-    void createDuplicateRace_ShouldReturnConflict() throws Exception {
+    void createDuplicateRace_ShouldReturnExistingRaceId() throws Exception {
         String body = """
                 {
                     "raceName": "Monaco",
@@ -125,11 +125,14 @@ public class RaceIntegrationTest {
                         .content(body))
                 .andExpect(status().isCreated());
 
+        UUID raceId = raceIdByName("Monaco");
+
         mockMvc.perform(post("/api/races").with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
-                .andExpect(status().isConflict())
-                .andExpect(content().string(containsString("Race in Monaco in 2024 already exists")));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.race_id").value(raceId.toString()))
+                .andExpect(jsonPath("$.already_exists").value(true));
 
         Integer races = jdbc.sql("select count(*) from races where race_name = ?")
                 .param(1, "Monaco")
