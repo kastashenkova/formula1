@@ -25,10 +25,6 @@ public class TelemetryServiceImpl implements TelemetryService {
             LocalDateTime from,
             Double duration
     ) {
-        if (duration == null || from == null) {
-            throw new IllegalArgumentException("All parameters are required");
-        }
-
         if (!raceRepository.existsById(raceId)) {
             throw new EntityNotFoundException(String.format("Race with id %s not found", raceId));
         }

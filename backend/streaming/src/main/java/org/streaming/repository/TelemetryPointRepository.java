@@ -25,8 +25,8 @@ public interface TelemetryPointRepository extends JpaRepository<TelemetryPointEn
         FROM TelemetryPointEntity p
         JOIN FETCH p.driver d
         WHERE d.race.raceId = :raceId
-          AND (CAST(:from AS timestamp) IS NULL OR p.timestamp >= :from)
-          AND (CAST(:to AS timestamp) IS NULL OR p.timestamp <= :to)
+          AND p.timestamp >= :from
+          AND p.timestamp < :to
         ORDER BY p.timestamp ASC, p.id ASC
         """)
     List<TelemetryPointEntity> findAllByRaceIdAndTimestampBetween(
