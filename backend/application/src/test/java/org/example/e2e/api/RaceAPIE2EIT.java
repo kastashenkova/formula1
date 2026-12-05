@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import org.streaming.dto.RaceImportResponseDto;
 import org.streaming.dto.RaceResponseDto;
 
 import java.time.LocalDateTime;
@@ -46,7 +47,7 @@ public class RaceAPIE2EIT {
     void adminCreatesRace_ThenViewerReadsIt() {
         String adminToken = login("astashenkova.katya@gmail.com", "admin123");
 
-        RaceResponseDto createdRace = client.post().uri("/api/races")
+        RaceImportResponseDto createdRace = client.post().uri("/api/races")
                 .headers(headers -> headers.setBearerAuth(adminToken))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("""
@@ -57,7 +58,7 @@ public class RaceAPIE2EIT {
                       """)
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(RaceResponseDto.class)
+                .expectBody(RaceImportResponseDto.class)
                 .returnResult()
                 .getResponseBody();
 
