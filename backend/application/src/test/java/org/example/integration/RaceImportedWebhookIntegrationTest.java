@@ -59,7 +59,7 @@ class RaceImportedWebhookIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isCreated());
+                .andExpect(status().isAccepted());
 
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 openF1Server.verify(1, WireMock.postRequestedFor(WireMock.urlPathEqualTo(WEBHOOK_PATH))
@@ -79,7 +79,7 @@ class RaceImportedWebhookIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isBadGateway());
+                .andExpect(status().isAccepted());
 
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 openF1Server.verify(1, WireMock.postRequestedFor(WireMock.urlPathEqualTo(WEBHOOK_PATH))

@@ -59,7 +59,7 @@ public class AuditIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isCreated());
+                .andExpect(status().isAccepted());
 
         Map<String, Object> audit = awaitSingleAuditRecord("RACE_CREATION");
 

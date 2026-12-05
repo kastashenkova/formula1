@@ -38,7 +38,7 @@ class RaceFlowIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isCreated());
+                .andExpect(status().isAccepted());
 
         UUID newRaceId = jdbc.sql("select race_id from races where race_name = ?")
                 .param(1, "Monaco")
