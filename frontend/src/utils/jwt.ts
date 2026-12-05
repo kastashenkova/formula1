@@ -1,0 +1,32 @@
+export interface DecodedToken {
+    sub?: string;
+    roles?: string[];
+    authorities?: string[];
+    exp?: number;
+}
+
+export function decodeJwt(token: string | null): DecodedToken | null {
+    if (!token) {
+        return null;
+    }
+    try {
+        const parts = token.split('.');
+        if (parts.length < 2) {
+            return null;
+        }
+        const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+        return JSON.parse(atob(padded)) as DecodedToken;
+    } catch {
+        return null;
+    }
+}
+
+export function isAdminToken(token: string | null): boolean {
+    const decoded = decodeJwt(token);
+    if (!decoded) {
+        return false;
+    }
+    const claims = [...(decoded.roles ?? []), ...(decoded.authorities ?? [])];
+    return claims.some((role) => role === 'ROLE_ADMIN' || role === 'ADMIN');
+}
