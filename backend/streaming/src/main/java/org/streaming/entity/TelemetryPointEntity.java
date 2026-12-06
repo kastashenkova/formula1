@@ -12,7 +12,11 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.UUID;
+import lombok.Getter;
+import lombok.Setter;
 
+@Getter
+@Setter
 @Entity
 @Table(name = "telemetry_points")
 public class TelemetryPointEntity {
@@ -37,46 +41,6 @@ public class TelemetryPointEntity {
         this.x = x;
         this.y = y;
         this.timestamp = timestamp;
-    }
-
-    public UUID getId() {
-        return id;
-    }
-
-    public void setId(UUID id) {
-        this.id = id;
-    }
-
-    public Integer getX() {
-        return x;
-    }
-
-    public void setX(Integer x) {
-        this.x = x;
-    }
-
-    public Integer getY() {
-        return y;
-    }
-
-    public void setY(Integer y) {
-        this.y = y;
-    }
-
-    public LocalDateTime getTimestamp() {
-        return timestamp;
-    }
-
-    public void setTimestamp(LocalDateTime timestamp) {
-        this.timestamp = timestamp;
-    }
-
-    public DriverEntity getDriver() {
-        return driver;
-    }
-
-    public void setDriver(DriverEntity driver) {
-        this.driver = driver;
     }
 
     @Override

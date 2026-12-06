@@ -1,0 +1,16 @@
+databaseChangeLog:
+  - changeSet:
+      id: 16-create-spring-batch-tables
+      author: formula1_team
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            - tableExists:
+                tableName: batch_job_instance
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/16-spring-batch-6.0-schema-postgresql.sql
+            relativeToChangelogFile: false
+            splitStatements: true
+            endDelimiter: ;
+            stripComments: true
