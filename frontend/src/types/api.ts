@@ -18,11 +18,10 @@ export interface ProblemDetail {
 
 export interface UserRegistrationRequest {
     email: string;
+    phoneNumber: string;
+    role: string;
     password: string;
     repeatPassword: string;
-    firstName: string;
-    lastName: string;
-    phoneNumber: string;
 }
 
 export interface UserLoginRequest {
@@ -43,10 +42,6 @@ export interface UserResponse {
     phoneNumber?: string;
     status?: string;
     roles?: string[];
-}
-
-export interface UpdateUserStatusCommand {
-    status: string;
 }
 
 export interface RaceRequest {
@@ -70,13 +65,6 @@ export interface RaceResponse {
     drivers?: DriverResponse[];
 }
 
-export interface TelemetryPointResponse {
-    driverNumber: number;
-    x: number;
-    y: number;
-    timestamp: string;
-}
-
 export type AnalysisStatus = 'SUCCESS' | 'FALLBACK';
 
 export interface CarAnalysisResponse {
@@ -87,4 +75,17 @@ export interface CarAnalysisResponse {
     confidence?: number | null;
     fileName?: string | null;
     createdAt?: string;
+}
+
+export interface AttachedDriverCar {
+    previewUrl: string;
+    team?: string | null;
+    status: AnalysisStatus;
+}
+
+export interface VerificationProgress {
+    email: string;
+    emailConfirmed: boolean;
+    phoneConfirmed: boolean;
+    lastThankYouMessage?: string;
 }

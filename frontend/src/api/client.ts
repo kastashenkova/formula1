@@ -1,13 +1,10 @@
 import type {
-    AnalysisStatus,
     CarAnalysisResponse,
     DriverResponse,
     PageResponse,
     ProblemDetail,
     RaceRequest,
     RaceResponse,
-    TelemetryPointResponse,
-    UpdateUserStatusCommand,
     UserLoginRequest,
     UserLoginResponse,
     UserRegistrationRequest,
@@ -102,23 +99,12 @@ export const api = {
         });
     },
 
-    updateUserStatus(userId: string, payload: UpdateUserStatusCommand) {
-        return request<UserResponse>(`/api/users/${encodeURIComponent(userId)}/status`, {
-            method: 'PUT',
-            body: JSON.stringify(payload),
-        });
-    },
-
-    getRaces(page = 0, size = 10) {
+    getRaces(page = 0, size = 100) {
         const query = new URLSearchParams({
             page: String(page),
             size: String(size),
         });
         return request<PageResponse<RaceResponse>>(`/api/races?${query.toString()}`);
-    },
-
-    getRace(id: string) {
-        return request<RaceResponse>(`/api/races/${encodeURIComponent(id)}`);
     },
 
     createRace(payload: RaceRequest) {
@@ -144,16 +130,6 @@ export const api = {
         );
     },
 
-    getTelemetryPoints(raceId: string, from: string, duration: number) {
-        const query = new URLSearchParams({
-            from,
-            duration: String(duration),
-        });
-        return request<TelemetryPointResponse[]>(
-            `/api/races/${encodeURIComponent(raceId)}/telemetry?${query.toString()}`
-        );
-    },
-
     analyzeCarImage(file: File) {
         const formData = new FormData();
         formData.append('file', file);
@@ -163,26 +139,11 @@ export const api = {
         });
     },
 
-    getCarAnalyzes(params: {
-        status?: AnalysisStatus | '';
-        team?: string;
-        driver?: string;
-        page?: number;
-        size?: number;
-    }) {
+    getCarAnalyzes(page = 0, size = 20) {
         const query = new URLSearchParams({
-            page: String(params.page ?? 0),
-            size: String(params.size ?? 10),
+            page: String(page),
+            size: String(size),
         });
-        if (params.status) {
-            query.set('status', params.status);
-        }
-        if (params.team?.trim()) {
-            query.set('team', params.team.trim());
-        }
-        if (params.driver?.trim()) {
-            query.set('driver', params.driver.trim());
-        }
         return request<PageResponse<CarAnalysisResponse>>(`/api/vision/cars?${query.toString()}`);
     },
 };

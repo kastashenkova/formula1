@@ -2,6 +2,8 @@ export interface DecodedToken {
     sub?: string;
     roles?: string[];
     authorities?: string[];
+    role?: string;
+    scope?: string;
     exp?: number;
 }
 
@@ -27,6 +29,15 @@ export function isAdminToken(token: string | null): boolean {
     if (!decoded) {
         return false;
     }
-    const claims = [...(decoded.roles ?? []), ...(decoded.authorities ?? [])];
-    return claims.some((role) => role === 'ROLE_ADMIN' || role === 'ADMIN');
+    const listClaims = [
+        ...(Array.isArray(decoded.roles) ? decoded.roles : []),
+        ...(Array.isArray(decoded.authorities) ? decoded.authorities : []),
+    ];
+    if (typeof decoded.role === 'string') {
+        listClaims.push(decoded.role);
+    }
+    if (typeof decoded.scope === 'string') {
+        listClaims.push(...decoded.scope.split(' '));
+    }
+    return listClaims.some((item) => item === 'ROLE_ADMIN' || item === 'ADMIN');
 }
