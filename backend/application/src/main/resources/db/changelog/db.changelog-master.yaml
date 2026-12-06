@@ -29,3 +29,5 @@ databaseChangeLog:
       file: db/changelog/changes/14-create-shedlock-table.yaml
   - include:
       file: db/changelog/changes/15-create-car-analyses-table.yaml
+  - include:
+      file: db/changelog/changes/16-create-spring-batch-tables.yaml

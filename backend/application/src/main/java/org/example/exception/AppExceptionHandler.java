@@ -20,6 +20,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -372,6 +373,20 @@ public class AppExceptionHandler {
         );
 
         pd.setProperty(ERRORS_PROP, Map.of(field, message));
+
+        return pd;
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ProblemDetail handleMissingParameter(MissingServletRequestParameterException ex) {
+        ProblemDetail pd = buildProblemDetail(
+                HttpStatus.BAD_REQUEST,
+                VALIDATION_FAILED_TITLE,
+                VALIDATION_ERROR_REF,
+                "Missing required request parameter"
+        );
+
+        pd.setProperty(ERRORS_PROP, Map.of(ex.getParameterName(), ex.getMessage()));
 
         return pd;
     }

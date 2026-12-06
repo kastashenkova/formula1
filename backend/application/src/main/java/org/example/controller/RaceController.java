@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 import org.streaming.dto.DriverResponseDto;
+import org.streaming.dto.RaceImportResponseDto;
 import org.streaming.dto.RaceRequestDto;
 import org.streaming.dto.RaceResponseDto;
 import org.streaming.service.RaceService;
@@ -44,13 +45,17 @@ public class RaceController {
             description = "Create a new race")
     @PreAuthorize("hasRole('ADMIN')")
     @ApiResponses({
-            @ApiResponse(responseCode = "201", description = "Race created with drivers and telemetry imported from OpenF1"),
+            @ApiResponse(responseCode = "202", description = "Race created, import started"),
+            @ApiResponse(responseCode = "200", description = "Race already exists, its id is returned"),
             @ApiResponse(responseCode = "400", description = "Invalid data request", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "404", description = "Race is not found in OpenF1", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
-            @ApiResponse(responseCode = "409", description = "Race already exists", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
     })
-    public ResponseEntity<RaceResponseDto> create(@RequestBody RaceRequestDto requestDto, Principal principal) {
-        RaceResponseDto created = raceService.addRace(requestDto, principal.getName());
+    public ResponseEntity<RaceImportResponseDto> create(@RequestBody RaceRequestDto requestDto, Principal principal) {
+        var created = raceService.addRace(requestDto, principal.getName());
+
+        if (created.alreadyExists()) {
+            return ResponseEntity.ok(created);
+        }
 
         URI location = ServletUriComponentsBuilder
                 .fromCurrentRequest()
@@ -58,7 +63,7 @@ public class RaceController {
                 .buildAndExpand(created.raceId())
                 .toUri();
 
-        return ResponseEntity.created(location).body(created);
+        return ResponseEntity.accepted().location(location).body(created);
     }
 
     @GetMapping("/{id}")

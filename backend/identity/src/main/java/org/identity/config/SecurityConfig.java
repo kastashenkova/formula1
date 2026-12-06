@@ -110,10 +110,6 @@ public class SecurityConfig {
                                 "/swagger-ui.html",
                                 "/v3/api-docs/**"
                         ).permitAll()
-                        .requestMatchers(HttpMethod.POST, "/races")
-                        .hasRole(ADMIN_ROLE)
-                        .requestMatchers("/races/new")
-                        .hasRole(ADMIN_ROLE)
                         .anyRequest().authenticated()
                 )
                 .formLogin(form -> form

@@ -25,7 +25,7 @@ public interface RaceRepository extends JpaRepository<RaceEntity, UUID> {
             """)
     Page<RaceEntity> findAllWithDetails(Pageable pageable);
 
-    boolean existsBySessionKey(Integer sessionKey);
+    Optional<RaceEntity> findBySessionKey(Integer sessionKey);
 
     @Modifying
     @Query("DELETE FROM RaceEntity r WHERE r.raceId = :raceId")

@@ -73,8 +73,10 @@ public class RaceIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.race_date").value("2024-05-26T13:00:00"));
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.race_date").value("2024-05-26T13:00:00"))
+                .andExpect(jsonPath("$.session_key").value(OpenF1StubConfiguration.MONACO_SESSION_KEY))
+                .andExpect(jsonPath("$.already_exists").value(false));
 
         UUID raceId = raceIdByName("Monaco");
 
@@ -112,7 +114,7 @@ public class RaceIntegrationTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
-    void createDuplicateRace_ShouldReturnConflict() throws Exception {
+    void createDuplicateRace_ShouldReturnExistingRaceId() throws Exception {
         String body = """
                 {
                     "raceName": "Monaco",
@@ -123,13 +125,16 @@ public class RaceIntegrationTest {
         mockMvc.perform(post("/api/races").with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
-                .andExpect(status().isCreated());
+                .andExpect(status().isAccepted());
+
+        UUID raceId = raceIdByName("Monaco");
 
         mockMvc.perform(post("/api/races").with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
-                .andExpect(status().isConflict())
-                .andExpect(content().string(containsString("Race in Monaco in 2024 already exists")));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.race_id").value(raceId.toString()))
+                .andExpect(jsonPath("$.already_exists").value(true));
 
         Integer races = jdbc.sql("select count(*) from races where race_name = ?")
                 .param(1, "Monaco")
@@ -161,7 +166,7 @@ public class RaceIntegrationTest {
 
     @Test
     @WithMockUser(roles = "ADMIN")
-    void createRaceWhenImportFails_ShouldReturnBadGatewayAndNotStoreRace() throws Exception {
+    void createRaceWhenImportFails_ShouldAcceptAndThenRemoveRace() throws Exception {
         mockMvc.perform(post("/api/races").with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -170,7 +175,7 @@ public class RaceIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isBadGateway());
+                .andExpect(status().isAccepted());
 
         Integer races = jdbc.sql("select count(*) from races where race_name = ?")
                 .param(1, "Imola")
@@ -327,7 +332,7 @@ public class RaceIntegrationTest {
                                     "year": 2024
                                 }
                                 """))
-                .andExpect(status().isCreated());
+                .andExpect(status().isAccepted());
     }
 
     private int count(String sql, Object... params) {
