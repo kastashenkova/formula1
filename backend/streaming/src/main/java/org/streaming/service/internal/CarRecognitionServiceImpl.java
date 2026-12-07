@@ -1,9 +1,14 @@
 package org.streaming.service.internal;
 
+import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Validator;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,9 +18,11 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.MimeType;
 import org.springframework.web.multipart.MultipartFile;
 import org.streaming.dto.CarAnalysisResponseDto;
+import org.streaming.dto.CarImagePayload;
 import org.streaming.dto.CarRecognition;
 import org.streaming.entity.CarAnalysisEntity;
 import org.streaming.enums.AnalysisStatus;
@@ -56,7 +63,14 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
     }
 
     @Override
+    @Transactional
     public CarAnalysisResponseDto analyze(MultipartFile image) {
+        return analyze(image, null, null);
+    }
+
+    @Override
+    @Transactional
+    public CarAnalysisResponseDto analyze(MultipartFile image, UUID raceId, Long driverNumber) {
         var content = readContent(image);
         var mimeType = imageValidator.validate(image, content);
 
@@ -87,15 +101,17 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
                 status,
                 errorMessage,
                 processingTimeMs,
-                LocalDateTime.now(ZoneId.of("Europe/Kyiv"))
+                LocalDateTime.now(ZoneId.of("Europe/Kyiv")),
+                content,
+                raceId,
+                driverNumber
         ));
-        log.info("Car analysis {} finished with {} ({} ms): team={}",
-                saved.getId(), status, processingTimeMs, recognition.team());
 
         return CarAnalysisResponseDto.fromEntityAndResult(saved, recognition);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<CarAnalysisResponseDto> getAnalyzes(
             AnalysisStatus status,
             F1Team team,
@@ -106,11 +122,9 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
         if (status != null) {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("status"), status));
         }
-
         if (team != null) {
             specification = specification.and((root, query, cb) -> cb.equal(root.get("team"), team));
         }
-
         if (driver != null) {
             specification = specification.and((root, query, cb) ->
                     cb.equal(cb.lower(root.get("driver")), driver.getFullName().toLowerCase()));
@@ -118,6 +132,35 @@ public class CarRecognitionServiceImpl implements CarRecognitionService {
 
         return repository.findAll(specification, pageable)
                 .map(entity -> CarAnalysisResponseDto.fromEntity(entity, jsonMapper));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public CarImagePayload getImage(UUID id) {
+        CarAnalysisEntity entity = repository.findById(id)
+                .orElseThrow(() -> new EntityNotFoundException("Car analysis with id " + id + " not found"));
+
+        if (entity.getImageData() == null || entity.getImageData().length == 0) {
+            throw new EntityNotFoundException("Image data for car analysis " + id + " is not stored");
+        }
+
+        return new CarImagePayload(entity.getImageData(), entity.getContentType(), entity.getFileName());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CarAnalysisResponseDto> getDriverCarsForRace(UUID raceId) {
+        List<CarAnalysisEntity> all = repository
+                .findAllByRaceIdAndDriverNumberIsNotNullAndImageDataIsNotNullOrderByCreatedAtDesc(raceId);
+        Map<Long, CarAnalysisResponseDto> latestByDriver = new LinkedHashMap<>();
+
+        for (CarAnalysisEntity entity : all) {
+            latestByDriver.putIfAbsent(
+                    entity.getDriverNumber(),
+                    CarAnalysisResponseDto.fromEntity(entity, jsonMapper)
+            );
+        }
+        return List.copyOf(latestByDriver.values());
     }
 
     private CarRecognition recognize(MimeType mimeType, byte[] content) {

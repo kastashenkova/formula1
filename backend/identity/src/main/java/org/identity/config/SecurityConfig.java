@@ -84,6 +84,8 @@ public class SecurityConfig {
                                         "/api/users/login",
                                         "/error")
                                 .permitAll()
+                                .requestMatchers(HttpMethod.GET, "/api/vision/cars/*/image")
+                                .permitAll()
                                 .anyRequest()
                                 .authenticated()
                 )

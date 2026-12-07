@@ -186,20 +186,41 @@ export function App() {
     useEffect(() => {
         if (!token || !selectedRaceId) {
             setDrivers([]);
+            setAttachedCars({});
             return;
         }
         let active = true;
         setLoadingDrivers(true);
-        api
-            .getRaceDrivers(selectedRaceId, 0, 30)
-            .then((res) => {
-                if (active) {
-                    setDrivers(res.content);
+
+        Promise.all([
+            api.getRaceDrivers(selectedRaceId, 0, 30),
+            api.getRaceCarImages(selectedRaceId).catch(() => []),
+        ])
+            .then(([driversRes, savedCars]) => {
+                if (!active) {
+                    return;
                 }
+                setDrivers(driversRes.content);
+                const restored: Record<number, AttachedDriverCar> = {};
+                for (const item of savedCars) {
+                    if (item.driverNumber && item.imageUrl) {
+                        restored[item.driverNumber] = {
+                            previewUrl: item.imageUrl,
+                            team: item.team,
+                            status: item.status,
+                            carNumber: item.carNumber,
+                            confidence: item.confidence,
+                            summary: item.summary,
+                            liveryColors: item.liveryColors,
+                        } as AttachedDriverCar;
+                    }
+                }
+                setAttachedCars(restored);
             })
             .catch(() => {
                 if (active) {
                     setDrivers([]);
+                    setAttachedCars({});
                 }
             })
             .finally(() => {
@@ -289,6 +310,7 @@ export function App() {
                     <AdminControls
                         races={races}
                         selectedRaceId={selectedRaceId}
+                        onSelectRace={setSelectedRaceId}
                         drivers={drivers}
                         onRacesChanged={loadRaces}
                         onCarAttached={handleCarAttached}

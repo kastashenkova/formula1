@@ -71,16 +71,26 @@ export interface CarAnalysisResponse {
     id: string;
     status: AnalysisStatus;
     team?: string | null;
+    carNumber?: number | null;
     driver?: string | null;
+    driverNumber?: number | null;
+    liveryColors?: string[] | null;
     confidence?: number | null;
+    summary?: string | null;
     fileName?: string | null;
+    processingTimeMs?: number | null;
     createdAt?: string;
+    imageUrl?: string | null;
 }
 
 export interface AttachedDriverCar {
     previewUrl: string;
     team?: string | null;
     status: AnalysisStatus;
+    carNumber?: number | null;
+    confidence?: number | null;
+    summary?: string | null;
+    liveryColors?: string[] | null;
 }
 
 export interface VerificationProgress {

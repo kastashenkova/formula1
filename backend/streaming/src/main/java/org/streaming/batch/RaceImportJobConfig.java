@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.streaming.clients.RaceHTTPClient;
 import org.streaming.repository.DriverRepository;
@@ -100,12 +101,12 @@ public class RaceImportJobConfig {
     @StepScope
     public DriverTelemetryTasklet driverTelemetryTasklet(
             RaceHTTPClient raceHTTPClient,
-            DriverRepository driverRepository,
+            JdbcTemplate jdbcTemplate,
             @Value("#{jobParameters['" + SESSION_KEY + "']}") Long sessionKey,
             @Value("#{stepExecutionContext['" + DriverPartitioner.DRIVER_ID + "']}") String driverId,
             @Value("#{stepExecutionContext['" + DriverPartitioner.DRIVER_NUMBER + "']}") Long driverNumber,
             @Value("${openf1.request-delay-ms:400}") long requestDelayMs) {
-        return new DriverTelemetryTasklet(raceHTTPClient, driverRepository, sessionKey.intValue(),
+        return new DriverTelemetryTasklet(raceHTTPClient, jdbcTemplate, sessionKey.intValue(),
                 UUID.fromString(driverId), driverNumber, requestDelayMs);
     }
 }

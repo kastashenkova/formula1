@@ -31,3 +31,5 @@ databaseChangeLog:
       file: db/changelog/changes/15-create-car-analyses-table.yaml
   - include:
       file: db/changelog/changes/16-create-spring-batch-tables.yaml
+  - include:
+      file: db/changelog/changes/18-add-car-image-storage.yaml

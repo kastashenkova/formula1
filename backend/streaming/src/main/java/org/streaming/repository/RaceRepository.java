@@ -27,7 +27,7 @@ public interface RaceRepository extends JpaRepository<RaceEntity, UUID> {
 
     Optional<RaceEntity> findBySessionKey(Integer sessionKey);
 
-    @Modifying
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("DELETE FROM RaceEntity r WHERE r.raceId = :raceId")
     void deleteRaceById(@Param("raceId") UUID raceId);
 }

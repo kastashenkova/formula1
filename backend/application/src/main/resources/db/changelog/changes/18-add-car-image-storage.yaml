@@ -1,0 +1,33 @@
+databaseChangeLog:
+  - changeSet:
+      id: 18-add-car-image-storage
+      author: formula1_team
+      changes:
+        - addColumn:
+            tableName: car_analyses
+            columns:
+              - column:
+                  name: image_data
+                  type: bytea
+                  constraints:
+                    nullable: true
+              - column:
+                  name: race_id
+                  type: uuid
+                  constraints:
+                    nullable: true
+              - column:
+                  name: driver_number
+                  type: bigint
+                  constraints:
+                    nullable: true
+        - createIndex:
+            tableName: car_analyses
+            indexName: idx_car_analyses_race_driver_created
+            columns:
+              - column:
+                  name: race_id
+              - column:
+                  name: driver_number
+              - column:
+                  name: created_at
