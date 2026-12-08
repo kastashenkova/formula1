@@ -18,6 +18,8 @@ public interface DriverRepository extends JpaRepository<DriverEntity, UUID> {
 
     List<DriverEntity> findAllByRaceRaceIdOrderByDriverNumber(UUID raceId);
 
+    long countByRaceRaceId(UUID raceId);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("DELETE FROM DriverEntity d WHERE d.race.raceId = :raceId")
     void deleteAllByRaceId(@Param("raceId") UUID raceId);
