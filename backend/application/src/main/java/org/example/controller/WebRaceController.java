@@ -26,7 +26,7 @@ public class WebRaceController {
             @RequestParam(defaultValue = "TABLE") RaceView view,
             Model model) {
 
-        Page<RaceResponseDto> races = raceService.getRaces(PageRequest.of(page, size));
+        Page<RaceResponseDto> races = raceService.getRaces(null, PageRequest.of(page, size));
 
         model.addAttribute("races", races);
 

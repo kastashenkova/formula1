@@ -79,10 +79,14 @@ public class RaceAPIE2EIT {
                 .getResponseBody();
 
         assertThat(raceResponseDto)
+                .usingRecursiveComparison()
+                .ignoringFields("importStatus")
                 .isEqualTo(new RaceResponseDto(
                         newRaceId,
                         "Monaco",
-                        LocalDateTime.of(2024, 5, 26, 13, 0, 0)));
+                        LocalDateTime.of(2024, 5, 26, 13, 0, 0),
+                        null));
+        assertThat(raceResponseDto.importStatus()).isNotNull();
     }
 
     @Test

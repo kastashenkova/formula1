@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import org.streaming.enums.RaceImportStatus;
 
 @Entity
 @Table(name = "races")
@@ -29,6 +30,9 @@ public class RaceEntity {
 
     @Column(unique = true)
     private Integer sessionKey;
+
+    @Column(nullable = false, length = 20)
+    private String importStatus = RaceImportStatus.PENDING.name();
 
     @OneToMany(mappedBy = "race", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<DriverEntity> drivers = new ArrayList<>();
@@ -68,6 +72,14 @@ public class RaceEntity {
 
     public Integer getSessionKey() {
         return sessionKey;
+    }
+
+    public String getImportStatus() {
+        return importStatus;
+    }
+
+    public void setImportStatus(String importStatus) {
+        this.importStatus = importStatus;
     }
 
     public List<DriverEntity> getDrivers() {
