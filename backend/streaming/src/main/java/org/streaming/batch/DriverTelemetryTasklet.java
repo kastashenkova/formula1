@@ -1,33 +1,30 @@
 package org.streaming.batch;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
-import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.scope.context.ChunkContext;
 import org.springframework.batch.core.step.StepContribution;
 import org.springframework.batch.core.step.tasklet.Tasklet;
 import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.core.retry.RetryException;
 import org.springframework.core.retry.RetryTemplate;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.streaming.clients.RaceHTTPClient;
+import org.streaming.config.AppTime;
+import org.streaming.dto.LocationApiResponseDto;
 import org.streaming.entity.TelemetryDeadLetterEntity;
 import org.streaming.exception.ExternalHTTPError;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.TelemetryDeadLetterRepository;
-import org.streaming.scheduler.TelemetryDeadLetterRetryScheduler;
 
 public class DriverTelemetryTasklet implements Tasklet {
-    private static final Logger log = LoggerFactory.getLogger(DriverTelemetryTasklet.class);
-    private static final String INSERT_SQL =
-            "INSERT INTO telemetry_points (id, x, y, timestamp, driver_id) VALUES (?, ?, ?, ?, ?)";
+    public static final String COMPLETED_WITH_SKIPS = "COMPLETED_WITH_SKIPS";
 
+    private static final Logger log = LoggerFactory.getLogger(DriverTelemetryTasklet.class);
     private final RaceHTTPClient raceHTTPClient;
-    private final JdbcTemplate jdbcTemplate;
     private final DriverRepository driverRepository;
     private final TelemetryDeadLetterRepository deadLetterRepository;
     private final RetryTemplate retryTemplate;
@@ -38,7 +35,6 @@ public class DriverTelemetryTasklet implements Tasklet {
     private final Duration deadLetterBackoff;
 
     public DriverTelemetryTasklet(RaceHTTPClient raceHTTPClient,
-                                  JdbcTemplate jdbcTemplate,
                                   DriverRepository driverRepository,
                                   TelemetryDeadLetterRepository deadLetterRepository,
                                   RetryTemplate retryTemplate,
@@ -48,7 +44,6 @@ public class DriverTelemetryTasklet implements Tasklet {
                                   long requestDelayMs,
                                   Duration deadLetterBackoff) {
         this.raceHTTPClient = raceHTTPClient;
-        this.jdbcTemplate = jdbcTemplate;
         this.driverRepository = driverRepository;
         this.deadLetterRepository = deadLetterRepository;
         this.retryTemplate = retryTemplate;
@@ -60,41 +55,45 @@ public class DriverTelemetryTasklet implements Tasklet {
     }
 
     @Override
-    public RepeatStatus execute(@NonNull StepContribution contribution, @NonNull ChunkContext chunkContext) {
+    public RepeatStatus execute(StepContribution contribution, ChunkContext chunkContext) {
         pause();
 
+        List<LocationApiResponseDto> locations;
         try {
-            var validLocations = retryTemplate.execute(
-                            () -> raceHTTPClient.fetchLocations(sessionKey, driverNumber)
-                    ).stream()
-                    .filter(loc -> loc.x() != null && loc.y() != null && loc.date() != null)
-                    .toList();
-
-            if (!validLocations.isEmpty()) {
-                TelemetryDeadLetterRetryScheduler.updateBatch(driverId, validLocations, jdbcTemplate, INSERT_SQL);
-                contribution.incrementWriteCount(validLocations.size());
+            locations = retryTemplate.execute(() -> raceHTTPClient.fetchLocations(sessionKey, driverNumber));
+        } catch (RetryException e) {
+            if (e.getLastException() instanceof ExternalHTTPError error) {
+                skip(contribution, error, e.getRetryCount() + 1);
+                return RepeatStatus.FINISHED;
             }
-
-            log.info("Imported {} telemetry points for driver {} (session {})",
-                    validLocations.size(), driverNumber, sessionKey);
-        } catch (RetryException | ExternalHTTPError e) {
-            Throwable cause = (e instanceof RetryException && e.getCause() != null) ? e.getCause() : e;
-
-            log.warn("Failed to import telemetry for driver {} (session {}), recording dead letter: {}",
-                    driverNumber, sessionKey, cause.getMessage());
-
-            var driverRef = driverRepository.getReferenceById(driverId);
-            var now = LocalDateTime.now(ZoneOffset.UTC);
-            boolean retryable = cause instanceof ExternalHTTPError error && error.isRetryable();
-
-            var deadLetter = retryable
-                    ? TelemetryDeadLetterEntity.pending(driverRef, 1, cause.getMessage(), now, now.plus(deadLetterBackoff))
-                    : TelemetryDeadLetterEntity.dead(driverRef, 1, cause.getMessage(), now);
-
-            deadLetterRepository.save(deadLetter);
+            if (e.getLastException() instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new IllegalStateException(e.getLastException());
         }
 
+        var driver = driverRepository.getReferenceById(driverId);
+        locations.forEach(location -> driver.addTelemetryPoint(location.toEntity()));
+        driverRepository.save(driver);
+        contribution.incrementWriteCount(locations.size());
+
+        log.info("Imported {} telemetry points for driver {} (session {})", locations.size(), driverNumber, sessionKey);
         return RepeatStatus.FINISHED;
+    }
+
+    private void skip(StepContribution contribution, ExternalHTTPError error, int attempts) {
+        var now = AppTime.now();
+        var driver = driverRepository.getReferenceById(driverId);
+        var deadLetter = error.isRetryable()
+                ? TelemetryDeadLetterEntity.pending(driver, attempts, error.getMessage(), now, now.plus(deadLetterBackoff))
+                : TelemetryDeadLetterEntity.dead(driver, attempts, error.getMessage(), now);
+        deadLetterRepository.save(deadLetter);
+
+        contribution.incrementWriteSkipCount();
+        contribution.setExitStatus(new ExitStatus(COMPLETED_WITH_SKIPS));
+
+        log.warn("Skipped telemetry for driver {} (session {}) after {} attempts, saved as {}: {}",
+                driverNumber, sessionKey, attempts, deadLetter.getStatus(), error.getMessage());
     }
 
     private void pause() {

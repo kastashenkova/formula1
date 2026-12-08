@@ -9,6 +9,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import lombok.AccessLevel;
@@ -60,6 +61,32 @@ public class TelemetryDeadLetterEntity {
                                                  LocalDateTime now) {
         return new TelemetryDeadLetterEntity(null, driver, DeadLetterStatus.DEAD.name(), attempts,
                 truncate(error), now, now, now);
+    }
+
+    public void markResolved(LocalDateTime now) {
+        this.attempts++;
+        this.status = DeadLetterStatus.RESOLVED.name();
+        this.updatedAt = now;
+    }
+
+    public void markDead(String error, LocalDateTime now) {
+        this.attempts++;
+        this.status = DeadLetterStatus.DEAD.name();
+        this.lastError = truncate(error);
+        this.updatedAt = now;
+    }
+
+    public void markFailed(String error, LocalDateTime now, int maxAttempts, Duration backoff) {
+        this.attempts++;
+        this.lastError = truncate(error);
+        this.updatedAt = now;
+
+        if (attempts >= maxAttempts) {
+            this.status = DeadLetterStatus.DEAD.name();
+            return;
+        }
+
+        this.nextRetryAt = now.plus(backoff);
     }
 
     private static String truncate(String error) {

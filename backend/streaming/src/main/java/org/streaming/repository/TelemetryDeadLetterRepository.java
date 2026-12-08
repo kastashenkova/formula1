@@ -3,7 +3,7 @@ package org.streaming.repository;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -16,19 +16,8 @@ public interface TelemetryDeadLetterRepository extends JpaRepository<TelemetryDe
 
     long countByDriverRaceRaceId(UUID raceId);
 
-    @Query("""
-        SELECT t FROM TelemetryDeadLetterEntity t
-        JOIN FETCH t.driver d
-        JOIN FETCH d.race r
-        WHERE t.status = :status
-          AND t.nextRetryAt <= :now
-        ORDER BY t.nextRetryAt ASC
-        """)
-    List<TelemetryDeadLetterEntity> findReadyForRetry(
-            @Param("status") String status,
-            @Param("now") LocalDateTime now,
-            Pageable pageable
-    );
+    List<TelemetryDeadLetterEntity> findByStatusAndNextRetryAtLessThanEqualOrderByNextRetryAt(
+            String status, LocalDateTime now, Limit limit);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("DELETE FROM TelemetryDeadLetterEntity t WHERE t.driver.race.raceId = :raceId")

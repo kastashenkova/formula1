@@ -1,5 +1,8 @@
 package org.streaming.batch;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -20,6 +23,8 @@ import org.streaming.service.internal.RaceDataCleaner;
 @Component
 public class RaceImportJobListener implements JobExecutionListener {
     private static final Logger log = LoggerFactory.getLogger(RaceImportJobListener.class);
+    private static final String FETCH_DRIVERS_STEP = "fetchDriversStep";
+    private static final String DRIVER_TELEMETRY_STEP_PREFIX = "importDriverTelemetryStep:";
     private final RaceRepository raceRepository;
     private final RaceDataCleaner raceDataCleaner;
     private final ApplicationEventPublisher eventPublisher;
@@ -40,6 +45,7 @@ public class RaceImportJobListener implements JobExecutionListener {
         JobParameters parameters = jobExecution.getJobParameters();
         UUID raceId = UUID.fromString(parameters.getString(RaceImportJobConfig.RACE_ID));
         String requestedBy = parameters.getString(RaceImportJobConfig.REQUESTED_BY);
+        logSummary(jobExecution, raceId);
 
         Optional<RaceEntity> race = raceRepository.findById(raceId);
         if (race.isEmpty()) {
@@ -58,6 +64,33 @@ public class RaceImportJobListener implements JobExecutionListener {
         log.warn("Import of race {} finished with status {}, removing it: {}", raceId, jobExecution.getStatus(), error);
         raceDataCleaner.deleteRace(raceId);
         publish(RaceImportedEvent.failed(raceId, raceEntity.getRaceName(), raceEntity.getRaceDate(), requestedBy, error));
+    }
+
+    private static void logSummary(JobExecution jobExecution, UUID raceId) {
+        var drivers = 0L;
+        var partitions = 0L;
+        var skipped = 0L;
+        var points = 0L;
+
+        for (var step : jobExecution.getStepExecutions()) {
+            if (FETCH_DRIVERS_STEP.equals(step.getStepName())) {
+                drivers = step.getWriteCount();
+            } else if (step.getStepName().startsWith(DRIVER_TELEMETRY_STEP_PREFIX)) {
+                partitions++;
+                points += step.getWriteCount();
+                if (DriverTelemetryTasklet.COMPLETED_WITH_SKIPS.equals(step.getExitStatus().getExitCode())) {
+                    skipped++;
+                }
+            }
+        }
+
+        var startTime = jobExecution.getStartTime();
+        LocalDateTime timeNow = LocalDateTime.now(ZoneId.of("Europe/Kyiv"));
+        var duration = startTime == null ? Duration.ZERO : Duration.between(startTime, timeNow);
+
+        log.info("Race import job {} for race {} finished with status {} in {} s: drivers={}, imported={}, skipped={}, telemetry points={}",
+                jobExecution.getId(), raceId, jobExecution.getStatus(), duration.toSeconds(),
+                drivers, partitions - skipped, skipped, points);
     }
 
     private void publish(RaceImportedEvent event) {
