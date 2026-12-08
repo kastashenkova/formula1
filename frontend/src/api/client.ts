@@ -196,6 +196,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const rawText = await response.text();
 
     if (!response.ok) {
+        if (response.status === 401 && !isPublicAuthEndpoint) {
+            localStorage.removeItem('f1_jwt_token');
+            window.dispatchEvent(new Event('auth:expired'));
+        }
         throw new ApiError(response.status, extractApiErrorMessage(response.status, rawText));
     }
 

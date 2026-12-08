@@ -62,6 +62,11 @@ interface DriverStandingRow {
     gapLabel: string;
 }
 
+interface ExtractedLap {
+    points: TelemetryPoint[];
+    isClosed: boolean;
+}
+
 const DRIVER_COLORS = [
     '#38bdf8', '#f97316', '#a855f7', '#22c55e', '#eab308',
     '#ec4899', '#14b8a6', '#f43f5e', '#8b5cf6', '#84cc16',
@@ -71,14 +76,23 @@ const DRIVER_COLORS = [
 
 const CHUNK_SECONDS = 60;
 const INITIAL_BUFFER_MINUTES = 3;
-const OUTLINE_SAMPLE_MINUTES = [15, 16, 17];
+const OUTLINE_SAMPLE_MINUTES = [12, 13, 14, 15];
 const LOOKAHEAD_MINUTES = 6;
 const PARALLEL_BATCH_SIZE = 3;
 const MAX_RACE_MINUTES = 180;
 const EMPTY_CHUNKS_TO_FINISH = 5;
 const MAX_INTERPOLATION_GAP_MS = 6000;
 const MAX_SPEED_UNITS_PER_SEC = 1800;
+const MIN_LAP_DURATION_MS = 45_000;
+const MAX_LAP_DURATION_MS = 165_000;
 const IMPORTING_RACES_STORAGE_KEY = 'f1_importing_race_ids';
+
+function isValidCoordinate(x: number, y: number): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        return false;
+    }
+    return !(Math.abs(x) < 1 && Math.abs(y) < 1);
+}
 
 function readImportingRaceIds(): Set<string> {
     try {
@@ -100,6 +114,7 @@ function removeImportingRaceId(raceId: string): void {
             window.localStorage.setItem(IMPORTING_RACES_STORAGE_KEY, JSON.stringify([...current]));
         }
     } catch {
+        // ignore storage errors
     }
 }
 
@@ -164,7 +179,7 @@ function sanitizeDriverTrack(rawPoints: TelemetryPoint[]): TelemetryPoint[] {
     const cleaned: TelemetryPoint[] = [];
 
     for (const pt of sorted) {
-        if (pt.x === 0 && pt.y === 0) {
+        if (!isValidCoordinate(pt.x, pt.y)) {
             continue;
         }
         if (cleaned.length === 0) {
@@ -214,103 +229,155 @@ function getLongestContiguousSegment(points: TelemetryPoint[]): TelemetryPoint[]
     return points.slice(bestStart, bestStart + bestLen);
 }
 
-function extractBestOutlineFromBuckets(buckets: Record<number, TelemetryPoint[]>): TelemetryPoint[] {
-    let bestSegment: TelemetryPoint[] = [];
-    for (const rawList of Object.values(buckets)) {
-        const cleaned = sanitizeDriverTrack(rawList);
-        const segment = getLongestContiguousSegment(cleaned);
-        if (segment.length > bestSegment.length) {
-            bestSegment = segment;
-        }
-    }
-    return bestSegment;
-}
-
-function buildClosedTrackPath(
-    points: TelemetryPoint[],
-    toPixel: (x: number, y: number) => { px: number; py: number }
-): string {
-    const segment = getLongestContiguousSegment(points);
-    if (segment.length < 10) {
-        return '';
-    }
-
+function computeTrackDiagonal(points: TelemetryPoint[]): number {
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (const pt of segment) {
+    for (const pt of points) {
         if (pt.x < minX) minX = pt.x;
         if (pt.x > maxX) maxX = pt.x;
         if (pt.y < minY) minY = pt.y;
         if (pt.y > maxY) maxY = pt.y;
     }
-    const diag = Math.hypot(maxX - minX, maxY - minY) || 1;
+    return Math.hypot(maxX - minX, maxY - minY) || 1;
+}
 
-    const startTime = segment[0].timeMs;
-    let startIdx = 0;
-    while (startIdx < segment.length - 10 && segment[startIdx].timeMs - startTime < 8000) {
-        startIdx++;
-    }
+function extractSingleCleanLap(
+    buckets: Record<number, TelemetryPoint[]>,
+    skipInitialStandingAndFirstLap: boolean
+): ExtractedLap | null {
+    let bestClosedCandidate: { points: TelemetryPoint[]; distRatio: number } | null = null;
+    let bestOpenCandidate: TelemetryPoint[] = [];
 
-    const anchor = segment[startIdx];
-    let bestEndIdx = -1;
-    let bestDist = Infinity;
-
-    for (let i = startIdx + 10; i < segment.length; i++) {
-        const elapsed = segment[i].timeMs - anchor.timeMs;
-        if (elapsed < 50_000) {
+    for (const rawList of Object.values(buckets)) {
+        const cleaned = sanitizeDriverTrack(rawList);
+        const segment = getLongestContiguousSegment(cleaned);
+        if (segment.length < 25) {
             continue;
         }
-        if (elapsed > 165_000) {
-            break;
+
+        // Відкидаємо нерухомий простій на стартовій решітці
+        let movingStartIdx = 0;
+        while (
+            movingStartIdx < segment.length - 15 &&
+            Math.hypot(
+                segment[movingStartIdx + 1].x - segment[movingStartIdx].x,
+                segment[movingStartIdx + 1].y - segment[movingStartIdx].y
+            ) < 4
+            ) {
+            movingStartIdx++;
         }
-        const d = Math.hypot(segment[i].x - anchor.x, segment[i].y - anchor.y);
-        if (d < bestDist) {
-            bestDist = d;
-            bestEndIdx = i;
+
+        const movingSegment = segment.slice(movingStartIdx);
+        if (movingSegment.length < 25) {
+            continue;
+        }
+
+        const totalMovingSpanMs =
+            movingSegment[movingSegment.length - 1].timeMs - movingSegment[0].timeMs;
+
+        // Пропускаємо 1-ше коло (піт-лейн / стартова штовханина), якщо є запас даних на 2–3 коло
+        const warmUpSkipMs = skipInitialStandingAndFirstLap
+            ? totalMovingSpanMs > 200_000
+                ? 95_000
+                : 15_000
+            : 12_000;
+
+        const firstTime = movingSegment[0].timeMs;
+        let anchorIdx = 0;
+        while (
+            anchorIdx < movingSegment.length - 20 &&
+            movingSegment[anchorIdx].timeMs - firstTime < warmUpSkipMs
+            ) {
+            anchorIdx++;
+        }
+
+        const diag = computeTrackDiagonal(movingSegment);
+        const closingThreshold = Math.min(diag * 0.035, 450);
+
+        // Перебираємо кілька опорних точок початку кола, щоб знайти найточніше замикання
+        const maxAnchorSearch = Math.min(movingSegment.length - 20, anchorIdx + 60);
+        for (let s = anchorIdx; s <= maxAnchorSearch; s += 5) {
+            const anchor = movingSegment[s];
+            let bestEndIdx = -1;
+            let bestDist = Infinity;
+
+            for (let i = s + 15; i < movingSegment.length; i++) {
+                const elapsed = movingSegment[i].timeMs - anchor.timeMs;
+                if (elapsed < MIN_LAP_DURATION_MS) {
+                    continue;
+                }
+                if (elapsed > MAX_LAP_DURATION_MS) {
+                    break;
+                }
+                const d = Math.hypot(movingSegment[i].x - anchor.x, movingSegment[i].y - anchor.y);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestEndIdx = i;
+                }
+            }
+
+            if (bestEndIdx !== -1 && bestDist <= closingThreshold) {
+                const lapSlice = movingSegment.slice(s, bestEndIdx + 1);
+                const distRatio = bestDist / diag;
+                if (
+                    !bestClosedCandidate ||
+                    distRatio < bestClosedCandidate.distRatio ||
+                    (Math.abs(distRatio - bestClosedCandidate.distRatio) < 0.005 &&
+                        lapSlice.length > bestClosedCandidate.points.length)
+                ) {
+                    bestClosedCandidate = { points: lapSlice, distRatio };
+                }
+            }
+        }
+
+        const openSlice = movingSegment.slice(
+            anchorIdx,
+            Math.min(movingSegment.length, anchorIdx + 600)
+        );
+        if (openSlice.length > bestOpenCandidate.length) {
+            bestOpenCandidate = openSlice;
         }
     }
 
-    const isClosedLoop = bestEndIdx !== -1 && bestDist < diag * 0.14;
-    const slice = isClosedLoop
-        ? segment.slice(startIdx, bestEndIdx + 1)
-        : segment.slice(startIdx, Math.min(segment.length, startIdx + 900));
+    if (bestClosedCandidate && bestClosedCandidate.points.length >= 25) {
+        return { points: bestClosedCandidate.points, isClosed: true };
+    }
 
-    const step = Math.max(1, Math.floor(slice.length / 450));
+    if (bestOpenCandidate.length >= 25) {
+        return { points: bestOpenCandidate, isClosed: false };
+    }
+
+    return null;
+}
+
+function buildTrackPath(
+    lapPoints: TelemetryPoint[],
+    toPixel: (x: number, y: number) => { px: number; py: number }
+): string {
+    if (lapPoints.length < 10) {
+        return '';
+    }
+
+    const diag = computeTrackDiagonal(lapPoints);
+    const closingThreshold = Math.min(diag * 0.035, 450);
+
+    const first = lapPoints[0];
+    const last = lapPoints[lapPoints.length - 1];
+    const closingDistance = Math.hypot(last.x - first.x, last.y - first.y);
+    const isClosedLoop = closingDistance <= closingThreshold;
+
+    const step = Math.max(1, Math.floor(lapPoints.length / 450));
     const commands: string[] = [];
 
-    for (let i = 0; i < slice.length; i += step) {
-        const { px, py } = toPixel(slice[i].x, slice[i].y);
+    for (let i = 0; i < lapPoints.length; i += step) {
+        const { px, py } = toPixel(lapPoints[i].x, lapPoints[i].y);
         commands.push(`${commands.length === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
     }
 
     if (isClosedLoop && commands.length > 2) {
         commands.push('Z');
-    }
-
-    return commands.join(' ');
-}
-
-function buildSegmentedTrajectoryPath(
-    points: TelemetryPoint[],
-    toPixel: (x: number, y: number) => { px: number; py: number }
-): string {
-    if (points.length < 2) {
-        return '';
-    }
-
-    const step = Math.max(1, Math.floor(points.length / 600));
-    const commands: string[] = [];
-    let prevPoint: TelemetryPoint | null = null;
-
-    for (let i = 0; i < points.length; i += step) {
-        const pt = points[i];
-        const isDiscontinuous =
-            prevPoint === null || pt.timeMs - prevPoint.timeMs > MAX_INTERPOLATION_GAP_MS;
-        const { px, py } = toPixel(pt.x, pt.y);
-        commands.push(`${isDiscontinuous ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
-        prevPoint = pt;
     }
 
     return commands.join(' ');
@@ -348,8 +415,11 @@ async function probeRaceReadiness(race: RaceResponse): Promise<{
     const driverSet = new Set<number>();
     let samplePoints = 0;
     for (const chunk of chunks) {
-        samplePoints += chunk.length;
         for (const pt of chunk) {
+            if (!isValidCoordinate(pt.x, pt.y)) {
+                continue;
+            }
+            samplePoints += 1;
             driverSet.add(Number(pt.driverNumber));
         }
     }
@@ -598,11 +668,15 @@ export function RaceBroadcastView({
                 return;
             }
 
+            // Фільтруємо нульові та некоректні координати одразу до нормалізації
             const outlineBuckets: Record<number, TelemetryPoint[]> = {};
             for (const rawChunk of outlineChunks) {
                 for (const item of rawChunk) {
+                    if (!isValidCoordinate(item.x, item.y)) {
+                        continue;
+                    }
                     const timeMs = parseUtcLocalDateTime(item.timestamp);
-                    if (!Number.isFinite(timeMs) || !Number.isFinite(item.x) || !Number.isFinite(item.y)) {
+                    if (!Number.isFinite(timeMs)) {
                         continue;
                     }
                     if (!outlineBuckets[item.driverNumber]) {
@@ -618,10 +692,11 @@ export function RaceBroadcastView({
                 }
             }
 
-            const initialOutline = extractBestOutlineFromBuckets(outlineBuckets);
-            if (initialOutline.length >= 120) {
+            // Будуємо контур траси один раз за чистим колом одного боліда
+            const sampledLap = extractSingleCleanLap(outlineBuckets, false);
+            if (sampledLap && sampledLap.isClosed) {
                 hasLockedOutline = true;
-                setOutlinePoints(initialOutline);
+                setOutlinePoints(sampledLap.points);
             }
 
             const minRequiredDrivers = Math.max(1, expectedDriverCount - 2);
@@ -691,8 +766,11 @@ export function RaceBroadcastView({
                         foundAnyData = true;
                         nonEmptyChunksCount += 1;
                         for (const item of rawChunk) {
+                            if (!isValidCoordinate(item.x, item.y)) {
+                                continue;
+                            }
                             const timeMs = parseUtcLocalDateTime(item.timestamp);
-                            if (!Number.isFinite(timeMs) || !Number.isFinite(item.x) || !Number.isFinite(item.y)) {
+                            if (!Number.isFinite(timeMs)) {
                                 continue;
                             }
                             if (!rawBucketByDriver[item.driverNumber]) {
@@ -725,13 +803,14 @@ export function RaceBroadcastView({
                         }
                     }
 
+                    // Фолбек: якщо [12..15] хв були порожніми, чекаємо на перше повне замкнене коло і фіксуємо контур назавжди
                     if (!hasLockedOutline) {
-                        const fallbackOutline = extractBestOutlineFromBuckets(sanitizedByDriver);
-                        if (fallbackOutline.length > 0) {
-                            if (fallbackOutline.length >= 250) {
+                        const fallbackLap = extractSingleCleanLap(sanitizedByDriver, true);
+                        if (fallbackLap) {
+                            if (fallbackLap.isClosed) {
                                 hasLockedOutline = true;
                             }
-                            setOutlinePoints(fallbackOutline);
+                            setOutlinePoints(fallbackLap.points);
                         }
                     }
 
@@ -904,22 +983,22 @@ export function RaceBroadcastView({
         }
     }, [isRaceFinished]);
 
+    // Заморожені межі координат траси (не перераховуються при довантаженні чанків)
     const bounds = useMemo(() => {
+        if (outlinePoints.length < 10) {
+            return null;
+        }
+
         let minX = Infinity;
         let maxX = -Infinity;
         let minY = Infinity;
         let maxY = -Infinity;
 
-        const sourceLists =
-            outlinePoints.length >= 20 ? [outlinePoints] : Object.values(pointsByDriver);
-
-        for (const list of sourceLists) {
-            for (const pt of list) {
-                if (pt.x < minX) minX = pt.x;
-                if (pt.x > maxX) maxX = pt.x;
-                if (pt.y < minY) minY = pt.y;
-                if (pt.y > maxY) maxY = pt.y;
-            }
+        for (const pt of outlinePoints) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.y > maxY) maxY = pt.y;
         }
 
         if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
@@ -934,7 +1013,7 @@ export function RaceBroadcastView({
             spanX: Math.max(maxX - minX, 1),
             spanY: Math.max(maxY - minY, 1),
         };
-    }, [outlinePoints, pointsByDriver]);
+    }, [outlinePoints]);
 
     const projection = useMemo(() => {
         if (!bounds) {
@@ -962,60 +1041,31 @@ export function RaceBroadcastView({
         };
     }, [bounds, stageSize]);
 
+    // Фіксована лінія Старт/Фініш за опорним колом
     const startFinishWorld = useMemo<StartFinishWorld | null>(() => {
-        const lists = Object.values(pointsByDriver).filter((l) => l.length > 0);
-        const referenceList =
-            outlinePoints.length >= 10
-                ? outlinePoints
-                : lists.reduce<TelemetryPoint[]>(
-                    (acc, cur) => (cur.length > acc.length ? cur : acc),
-                    []
-                );
-
-        if (referenceList.length < 4) {
+        if (outlinePoints.length < 6) {
             return null;
         }
 
-        let gridX = referenceList[0].x;
-        let gridY = referenceList[0].y;
-
-        if (lists.length > 0) {
-            const firstXs = lists.map((l) => l[0].x).sort((a, b) => a - b);
-            const firstYs = lists.map((l) => l[0].y).sort((a, b) => a - b);
-            const mid = Math.floor(lists.length / 2);
-            gridX = firstXs[mid];
-            gridY = firstYs[mid];
-        }
-
-        let bestIdx = 0;
-        let minDist = Infinity;
-        for (let i = 0; i < referenceList.length; i++) {
-            const d = Math.hypot(referenceList[i].x - gridX, referenceList[i].y - gridY);
-            if (d < minDist) {
-                minDist = d;
-                bestIdx = i;
-            }
-        }
-
-        const pPrev = referenceList[Math.max(0, bestIdx - 3)];
-        const pNext = referenceList[Math.min(referenceList.length - 1, bestIdx + 3)];
-        const dx = pNext.x - pPrev.x;
-        const dy = pNext.y - pPrev.y;
+        const p0 = outlinePoints[0];
+        const pAhead = outlinePoints[Math.min(outlinePoints.length - 1, 3)];
+        const dx = pAhead.x - p0.x;
+        const dy = pAhead.y - p0.y;
         const len = Math.hypot(dx, dy) || 1;
 
         return {
-            x: referenceList[bestIdx].x,
-            y: referenceList[bestIdx].y,
+            x: p0.x,
+            y: p0.y,
             tx: dx / len,
             ty: dy / len,
         };
-    }, [outlinePoints, pointsByDriver]);
+    }, [outlinePoints]);
 
+    // Статичний SVG-контур траси: не залежить від pointsByDriver та playbackMs
     const circuitPaths = useMemo(() => {
-        if (!projection) {
+        if (!projection || outlinePoints.length < 10) {
             return {
                 mainLoop: '',
-                allTrajectories: [] as string[],
                 startFinish: null as null | {
                     cx: number;
                     cy: number;
@@ -1029,27 +1079,7 @@ export function RaceBroadcastView({
             };
         }
 
-        let referenceList = outlinePoints;
-        if (referenceList.length < 10) {
-            for (const list of Object.values(pointsByDriver)) {
-                if (list.length > referenceList.length) {
-                    referenceList = list;
-                }
-            }
-        }
-
-        const mainLoop = buildClosedTrackPath(referenceList, projection.toPixel);
-
-        const allTrajectories: string[] = [];
-        for (const list of Object.values(pointsByDriver)) {
-            if (list.length < 20) {
-                continue;
-            }
-            const d = buildSegmentedTrajectoryPath(list, projection.toPixel);
-            if (d) {
-                allTrajectories.push(d);
-            }
-        }
+        const mainLoop = buildTrackPath(outlinePoints, projection.toPixel);
 
         let startFinish = null;
         if (startFinishWorld) {
@@ -1084,8 +1114,76 @@ export function RaceBroadcastView({
             };
         }
 
-        return { mainLoop, allTrajectories, startFinish };
-    }, [projection, outlinePoints, pointsByDriver, startFinishWorld, stageSize]);
+        return { mainLoop, startFinish };
+    }, [projection, outlinePoints, startFinishWorld, stageSize]);
+
+    // Мемоїзований шар <path> траси — не перемальовується під час анімації маркерів
+    const staticTrackLayer = useMemo(() => {
+        if (!circuitPaths.mainLoop) {
+            return null;
+        }
+        return (
+            <g pointerEvents="none">
+                <path
+                    d={circuitPaths.mainLoop}
+                    fill="none"
+                    stroke="rgba(225, 6, 0, 0.55)"
+                    strokeWidth={26}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+                <path
+                    d={circuitPaths.mainLoop}
+                    fill="none"
+                    stroke="#1e293b"
+                    strokeWidth={22}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+                <path
+                    d={circuitPaths.mainLoop}
+                    fill="none"
+                    stroke="rgba(148, 163, 184, 0.35)"
+                    strokeWidth={1.5}
+                    strokeDasharray="6 6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+                {circuitPaths.startFinish && (
+                    <g>
+                        <line
+                            x1={circuitPaths.startFinish.cx}
+                            y1={circuitPaths.startFinish.cy}
+                            x2={circuitPaths.startFinish.labelX}
+                            y2={circuitPaths.startFinish.labelY}
+                            stroke="rgba(248, 250, 252, 0.45)"
+                            strokeWidth={1.2}
+                            strokeDasharray="3 2"
+                        />
+                        <line
+                            x1={circuitPaths.startFinish.x1}
+                            y1={circuitPaths.startFinish.y1}
+                            x2={circuitPaths.startFinish.x2}
+                            y2={circuitPaths.startFinish.y2}
+                            stroke="#ffffff"
+                            strokeWidth={5}
+                            strokeLinecap="butt"
+                        />
+                        <line
+                            x1={circuitPaths.startFinish.x1}
+                            y1={circuitPaths.startFinish.y1}
+                            x2={circuitPaths.startFinish.x2}
+                            y2={circuitPaths.startFinish.y2}
+                            stroke="#0f172a"
+                            strokeWidth={5}
+                            strokeDasharray="3.2 3.2"
+                            strokeLinecap="butt"
+                        />
+                    </g>
+                )}
+            </g>
+        );
+    }, [circuitPaths]);
 
     const livePositions = useMemo<DriverLivePosition[]>(() => {
         if (loadState !== 'ready' || !raceTimeRange) {
@@ -1489,174 +1587,63 @@ export function RaceBroadcastView({
                                     style={{
                                         position: 'absolute',
                                         inset: 0,
-                                        pointerEvents: 'none',
                                     }}
                                 >
-                                    {circuitPaths.allTrajectories.map((pathD, index) => (
-                                        <path
-                                            key={index}
-                                            d={pathD}
-                                            fill="none"
-                                            stroke="#1e293b"
-                                            strokeWidth={18}
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            opacity={0.75}
-                                        />
-                                    ))}
+                                    {staticTrackLayer}
 
-                                    {circuitPaths.mainLoop && (
-                                        <>
-                                            <path
-                                                d={circuitPaths.mainLoop}
-                                                fill="none"
-                                                stroke="rgba(225, 6, 0, 0.55)"
-                                                strokeWidth={26}
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                            />
-                                            <path
-                                                d={circuitPaths.mainLoop}
-                                                fill="none"
-                                                stroke="#1e293b"
-                                                strokeWidth={22}
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                            />
-                                            <path
-                                                d={circuitPaths.mainLoop}
-                                                fill="none"
-                                                stroke="rgba(148, 163, 184, 0.3)"
-                                                strokeWidth={1.5}
-                                                strokeDasharray="6 6"
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                            />
-                                        </>
-                                    )}
+                                    <g>
+                                        {livePositions.map((pos) => {
+                                            const { px, py } = projection.toPixel(pos.x, pos.y);
+                                            const attached = attachedCars[pos.driverNumber];
+                                            const dotColor = getDriverColor(pos.driverNumber);
+                                            const isSelected = selectedModalDriverNumber === pos.driverNumber;
 
-                                    {circuitPaths.startFinish && (
-                                        <g>
-                                            <line
-                                                x1={circuitPaths.startFinish.cx}
-                                                y1={circuitPaths.startFinish.cy}
-                                                x2={circuitPaths.startFinish.labelX}
-                                                y2={circuitPaths.startFinish.labelY}
-                                                stroke="rgba(248, 250, 252, 0.45)"
-                                                strokeWidth={1.2}
-                                                strokeDasharray="3 2"
-                                            />
-                                            <line
-                                                x1={circuitPaths.startFinish.x1}
-                                                y1={circuitPaths.startFinish.y1}
-                                                x2={circuitPaths.startFinish.x2}
-                                                y2={circuitPaths.startFinish.y2}
-                                                stroke="#ffffff"
-                                                strokeWidth={5}
-                                                strokeLinecap="butt"
-                                            />
-                                            <line
-                                                x1={circuitPaths.startFinish.x1}
-                                                y1={circuitPaths.startFinish.y1}
-                                                x2={circuitPaths.startFinish.x2}
-                                                y2={circuitPaths.startFinish.y2}
-                                                stroke="#0f172a"
-                                                strokeWidth={5}
-                                                strokeDasharray="3.2 3.2"
-                                                strokeLinecap="butt"
-                                            />
-                                        </g>
-                                    )}
+                                            return (
+                                                <g
+                                                    key={pos.driverNumber}
+                                                    transform={`translate(${px.toFixed(1)}, ${py.toFixed(1)})`}
+                                                    onClick={() => setSelectedModalDriverNumber(pos.driverNumber)}
+                                                    style={{
+                                                        cursor: 'pointer',
+                                                        opacity: pos.inactive ? 0.45 : 1,
+                                                    }}
+                                                >
+                                                    <rect
+                                                        x={-14}
+                                                        y={-25}
+                                                        width={28}
+                                                        height={14}
+                                                        rx={3}
+                                                        fill="rgba(15, 23, 42, 0.92)"
+                                                        stroke={attached ? '#e10600' : dotColor}
+                                                        strokeWidth={1}
+                                                    />
+                                                    <text
+                                                        x={0}
+                                                        y={-15}
+                                                        textAnchor="middle"
+                                                        fill="#f8fafc"
+                                                        fontSize={10}
+                                                        fontWeight={700}
+                                                        fontFamily="monospace"
+                                                    >
+                                                        {pos.driverNumber}
+                                                    </text>
+
+                                                    <circle
+                                                        cx={0}
+                                                        cy={0}
+                                                        r={isSelected ? 8.5 : 7}
+                                                        fill={dotColor}
+                                                        stroke={isSelected ? '#ffffff' : '#0f172a'}
+                                                        strokeWidth={isSelected ? 2.5 : 2}
+                                                    />
+                                                </g>
+                                            );
+                                        })}
+                                    </g>
                                 </svg>
                             )}
-
-                            {projection &&
-                                livePositions.map((pos) => {
-                                    const { px, py } = projection.toPixel(pos.x, pos.y);
-                                    const attached = attachedCars[pos.driverNumber];
-                                    const driverInfo = driversByNumber.get(pos.driverNumber);
-                                    const dotColor = getDriverColor(pos.driverNumber);
-                                    const isSelected = selectedModalDriverNumber === pos.driverNumber;
-
-                                    return (
-                                        <button
-                                            key={pos.driverNumber}
-                                            type="button"
-                                            onClick={() => setSelectedModalDriverNumber(pos.driverNumber)}
-                                            title={
-                                                driverInfo
-                                                    ? `#${pos.driverNumber} ${driverInfo.fullName}`
-                                                    : `Driver #${pos.driverNumber}`
-                                            }
-                                            style={{
-                                                position: 'absolute',
-                                                left: `${px}px`,
-                                                top: `${py}px`,
-                                                transform: 'translate(-50%, -50%)',
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                alignItems: 'center',
-                                                gap: '2px',
-                                                background: 'transparent',
-                                                border: 'none',
-                                                padding: 0,
-                                                cursor: 'pointer',
-                                                opacity: pos.inactive ? 0.45 : 1,
-                                                zIndex: isSelected ? 30 : attached ? 20 : 10,
-                                                willChange: 'left, top',
-                                            }}
-                                        >
-                                            <span
-                                                className="mono"
-                                                style={{
-                                                    fontSize: '11px',
-                                                    fontWeight: 700,
-                                                    lineHeight: 1,
-                                                    padding: '2px 5px',
-                                                    borderRadius: '4px',
-                                                    background: 'rgba(15, 23, 42, 0.92)',
-                                                    color: '#f8fafc',
-                                                    border: `1px solid ${attached ? '#e10600' : dotColor}`,
-                                                    boxShadow: '0 1px 4px rgba(0,0,0,0.7)',
-                                                }}
-                                            >
-                                                {pos.driverNumber}
-                                            </span>
-
-                                            {attached ? (
-                                                <img
-                                                    src={attached.previewUrl}
-                                                    alt={`Car #${pos.driverNumber}`}
-                                                    style={{
-                                                        width: '38px',
-                                                        height: '26px',
-                                                        objectFit: 'cover',
-                                                        borderRadius: '6px',
-                                                        border: isSelected
-                                                            ? '2px solid #facc15'
-                                                            : '2px solid #e10600',
-                                                        boxShadow: '0 2px 10px rgba(0, 0, 0, 0.8)',
-                                                        background: '#0f172a',
-                                                    }}
-                                                />
-                                            ) : (
-                                                <span
-                                                    style={{
-                                                        width: '13px',
-                                                        height: '13px',
-                                                        borderRadius: '9999px',
-                                                        backgroundColor: dotColor,
-                                                        border: isSelected
-                                                            ? '2.5px solid #ffffff'
-                                                            : '2px solid #0f172a',
-                                                        boxShadow: `0 0 8px ${dotColor}`,
-                                                        display: 'block',
-                                                    }}
-                                                />
-                                            )}
-                                        </button>
-                                    );
-                                })}
                         </div>
 
                         {raceTimeRange && (
