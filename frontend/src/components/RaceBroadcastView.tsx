@@ -257,7 +257,6 @@ function extractSingleCleanLap(
             continue;
         }
 
-        // Відкидаємо нерухомий простій на стартовій решітці
         let movingStartIdx = 0;
         while (
             movingStartIdx < segment.length - 15 &&
@@ -277,7 +276,6 @@ function extractSingleCleanLap(
         const totalMovingSpanMs =
             movingSegment[movingSegment.length - 1].timeMs - movingSegment[0].timeMs;
 
-        // Пропускаємо 1-ше коло (піт-лейн / стартова штовханина), якщо є запас даних на 2–3 коло
         const warmUpSkipMs = skipInitialStandingAndFirstLap
             ? totalMovingSpanMs > 200_000
                 ? 95_000
@@ -296,7 +294,6 @@ function extractSingleCleanLap(
         const diag = computeTrackDiagonal(movingSegment);
         const closingThreshold = Math.min(diag * 0.035, 450);
 
-        // Перебираємо кілька опорних точок початку кола, щоб знайти найточніше замикання
         const maxAnchorSearch = Math.min(movingSegment.length - 20, anchorIdx + 60);
         for (let s = anchorIdx; s <= maxAnchorSearch; s += 5) {
             const anchor = movingSegment[s];
@@ -350,6 +347,149 @@ function extractSingleCleanLap(
     }
 
     return null;
+}
+
+function detectStartingGridPosition(
+    tracksByDriver: Record<number, TelemetryPoint[]>
+): StartFinishWorld | null {
+    const gridCars: Array<{ gx: number; gy: number; tx: number; ty: number }> = [];
+
+    for (const points of Object.values(tracksByDriver)) {
+        if (points.length < 8) {
+            continue;
+        }
+        const firstTime = points[0].timeMs;
+        const earlyPoints = points.filter((p) => p.timeMs - firstTime <= 360_000);
+        if (earlyPoints.length < 6) {
+            continue;
+        }
+
+        for (let i = 1; i < earlyPoints.length - 3; i++) {
+            const prev = earlyPoints[i - 1];
+            const curr = earlyPoints[i];
+            const dtWait = (curr.timeMs - prev.timeMs) / 1000;
+            const moveWait = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+
+            if (dtWait > 0 && moveWait / dtWait < 25) {
+                let launched = false;
+                for (let j = i + 1; j < earlyPoints.length; j++) {
+                    const dtLaunch = (earlyPoints[j].timeMs - curr.timeMs) / 1000;
+                    if (dtLaunch < 2.5) {
+                        continue;
+                    }
+                    if (dtLaunch > 7) {
+                        break;
+                    }
+                    const launchDist = Math.hypot(
+                        earlyPoints[j].x - curr.x,
+                        earlyPoints[j].y - curr.y
+                    );
+                    if (launchDist > 120) {
+                        gridCars.push({
+                            gx: curr.x,
+                            gy: curr.y,
+                            tx: (earlyPoints[j].x - curr.x) / launchDist,
+                            ty: (earlyPoints[j].y - curr.y) / launchDist,
+                        });
+                        launched = true;
+                        break;
+                    }
+                }
+                if (launched) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (gridCars.length < 3) {
+        return null;
+    }
+
+    let sumTx = 0;
+    let sumTy = 0;
+    for (const car of gridCars) {
+        sumTx += car.tx;
+        sumTy += car.ty;
+    }
+    const dirLen = Math.hypot(sumTx, sumTy);
+    if (dirLen < 0.5) {
+        return null;
+    }
+    const tx = sumTx / dirLen;
+    const ty = sumTy / dirLen;
+
+    let bestProj = -Infinity;
+    let poleCar = gridCars[0];
+    for (const car of gridCars) {
+        const proj = car.gx * tx + car.gy * ty;
+        if (proj > bestProj) {
+            bestProj = proj;
+            poleCar = car;
+        }
+    }
+
+    return {
+        x: poleCar.gx + tx * 100,
+        y: poleCar.gy + ty * 100,
+        tx,
+        ty,
+    };
+}
+
+function snapStartFinishToOutline(
+    outline: TelemetryPoint[],
+    gridAnchor: StartFinishWorld | null
+): StartFinishWorld | null {
+    if (outline.length < 6) {
+        return null;
+    }
+
+    if (!gridAnchor) {
+        const p0 = outline[0];
+        const pAhead = outline[Math.min(outline.length - 1, 3)];
+        const dx = pAhead.x - p0.x;
+        const dy = pAhead.y - p0.y;
+        const len = Math.hypot(dx, dy) || 1;
+        return { x: p0.x, y: p0.y, tx: dx / len, ty: dy / len };
+    }
+
+    let bestIdx = 0;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < outline.length; i++) {
+        const pt = outline[i];
+        const next = outline[(i + 1) % outline.length];
+        const segDx = next.x - pt.x;
+        const segDy = next.y - pt.y;
+        const segLen = Math.hypot(segDx, segDy) || 1;
+        const segTx = segDx / segLen;
+        const segTy = segDy / segLen;
+
+        const alignment = segTx * gridAnchor.tx + segTy * gridAnchor.ty;
+        if (alignment < 0.5) {
+            continue;
+        }
+
+        const dist = Math.hypot(pt.x - gridAnchor.x, pt.y - gridAnchor.y);
+        if (dist < bestScore) {
+            bestScore = dist;
+            bestIdx = i;
+        }
+    }
+
+    const p0 = outline[bestIdx];
+    const pAhead = outline[(bestIdx + 2) % outline.length];
+    const dx = pAhead.x - p0.x;
+    const dy = pAhead.y - p0.y;
+    const len = Math.hypot(dx, dy) || 1;
+
+    return {
+        x: p0.x,
+        y: p0.y,
+        tx: dx / len,
+        ty: dy / len,
+    };
 }
 
 function buildTrackPath(
@@ -570,6 +710,7 @@ export function RaceBroadcastView({
 
     const [pointsByDriver, setPointsByDriver] = useState<Record<number, TelemetryPoint[]>>({});
     const [outlinePoints, setOutlinePoints] = useState<TelemetryPoint[]>([]);
+    const [gridAnchorWorld, setGridAnchorWorld] = useState<StartFinishWorld | null>(null);
     const [raceTimeRange, setRaceTimeRange] = useState<{ startMs: number; endMs: number } | null>(null);
 
     const [isPlaying, setIsPlaying] = useState(false);
@@ -626,6 +767,7 @@ export function RaceBroadcastView({
         setIsPlaying(false);
         setPointsByDriver({});
         setOutlinePoints([]);
+        setGridAnchorWorld(null);
         setRaceTimeRange(null);
         setSelectedModalDriverNumber(null);
         setShowStandingsModal(false);
@@ -642,6 +784,7 @@ export function RaceBroadcastView({
         let globalMaxMs = -Infinity;
         let playbackStarted = false;
         let hasLockedOutline = false;
+        let hasLockedGridAnchor = false;
 
         try {
             const [driversPage, ...outlineChunks] = await Promise.all([
@@ -668,7 +811,6 @@ export function RaceBroadcastView({
                 return;
             }
 
-            // Фільтруємо нульові та некоректні координати одразу до нормалізації
             const outlineBuckets: Record<number, TelemetryPoint[]> = {};
             for (const rawChunk of outlineChunks) {
                 for (const item of rawChunk) {
@@ -692,7 +834,6 @@ export function RaceBroadcastView({
                 }
             }
 
-            // Будуємо контур траси один раз за чистим колом одного боліда
             const sampledLap = extractSingleCleanLap(outlineBuckets, false);
             if (sampledLap && sampledLap.isClosed) {
                 hasLockedOutline = true;
@@ -803,7 +944,6 @@ export function RaceBroadcastView({
                         }
                     }
 
-                    // Фолбек: якщо [12..15] хв були порожніми, чекаємо на перше повне замкнене коло і фіксуємо контур назавжди
                     if (!hasLockedOutline) {
                         const fallbackLap = extractSingleCleanLap(sanitizedByDriver, true);
                         if (fallbackLap) {
@@ -811,6 +951,14 @@ export function RaceBroadcastView({
                                 hasLockedOutline = true;
                             }
                             setOutlinePoints(fallbackLap.points);
+                        }
+                    }
+
+                    if (!hasLockedGridAnchor) {
+                        const detectedGrid = detectStartingGridPosition(sanitizedByDriver);
+                        if (detectedGrid) {
+                            hasLockedGridAnchor = true;
+                            setGridAnchorWorld(detectedGrid);
                         }
                     }
 
@@ -920,6 +1068,7 @@ export function RaceBroadcastView({
             setLoadState('idle');
             setPointsByDriver({});
             setOutlinePoints([]);
+            setGridAnchorWorld(null);
             setRaceTimeRange(null);
             setIsPlaying(false);
             setIsStreamComplete(false);
@@ -983,7 +1132,6 @@ export function RaceBroadcastView({
         }
     }, [isRaceFinished]);
 
-    // Заморожені межі координат траси (не перераховуються при довантаженні чанків)
     const bounds = useMemo(() => {
         if (outlinePoints.length < 10) {
             return null;
@@ -1041,27 +1189,10 @@ export function RaceBroadcastView({
         };
     }, [bounds, stageSize]);
 
-    // Фіксована лінія Старт/Фініш за опорним колом
     const startFinishWorld = useMemo<StartFinishWorld | null>(() => {
-        if (outlinePoints.length < 6) {
-            return null;
-        }
+        return snapStartFinishToOutline(outlinePoints, gridAnchorWorld);
+    }, [outlinePoints, gridAnchorWorld]);
 
-        const p0 = outlinePoints[0];
-        const pAhead = outlinePoints[Math.min(outlinePoints.length - 1, 3)];
-        const dx = pAhead.x - p0.x;
-        const dy = pAhead.y - p0.y;
-        const len = Math.hypot(dx, dy) || 1;
-
-        return {
-            x: p0.x,
-            y: p0.y,
-            tx: dx / len,
-            ty: dy / len,
-        };
-    }, [outlinePoints]);
-
-    // Статичний SVG-контур траси: не залежить від pointsByDriver та playbackMs
     const circuitPaths = useMemo(() => {
         if (!projection || outlinePoints.length < 10) {
             return {
@@ -1097,8 +1228,8 @@ export function RaceBroadcastView({
             const ny = tx;
 
             const halfTrackWidth = 14;
-            const rawLabelX = center.px + nx * 28;
-            const rawLabelY = center.py + ny * 28;
+            const rawLabelX = center.px + nx * 32;
+            const rawLabelY = center.py + ny * 32;
             const labelX = Math.max(54, Math.min(stageSize.width - 54, rawLabelX));
             const labelY = Math.max(24, Math.min(stageSize.height - 24, rawLabelY));
 
@@ -1117,7 +1248,6 @@ export function RaceBroadcastView({
         return { mainLoop, startFinish };
     }, [projection, outlinePoints, startFinishWorld, stageSize]);
 
-    // Мемоїзований шар <path> траси — не перемальовується під час анімації маркерів
     const staticTrackLayer = useMemo(() => {
         if (!circuitPaths.mainLoop) {
             return null;
@@ -1151,15 +1281,6 @@ export function RaceBroadcastView({
                 />
                 {circuitPaths.startFinish && (
                     <g>
-                        <line
-                            x1={circuitPaths.startFinish.cx}
-                            y1={circuitPaths.startFinish.cy}
-                            x2={circuitPaths.startFinish.labelX}
-                            y2={circuitPaths.startFinish.labelY}
-                            stroke="rgba(248, 250, 252, 0.45)"
-                            strokeWidth={1.2}
-                            strokeDasharray="3 2"
-                        />
                         <line
                             x1={circuitPaths.startFinish.x1}
                             y1={circuitPaths.startFinish.y1}
@@ -1547,7 +1668,6 @@ export function RaceBroadcastView({
                                                 : 'LIVE STREAM'}
                                 </span>
                                 <span className="strong">{selectedRace.raceName}</span>
-                                <span className="mono dim">#{selectedRace.sessionKey}</span>
                             </div>
 
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
@@ -1768,7 +1888,7 @@ export function RaceBroadcastView({
                                                 className="btn btn-cyan btn-sm"
                                                 onClick={() => setShowStandingsModal(true)}
                                             >
-                                                Race Results
+                                                Race results
                                             </button>
                                         )}
                                     </div>

@@ -83,6 +83,7 @@ public class TelemetryDeadLetterRetrier {
             var locations = raceHTTPClient.fetchLocations(driver.getRace().getSessionKey(), driver.getDriverNumber());
             locations.forEach(location -> driver.addTelemetryPoint(location.toEntity()));
             deadLetter.markResolved(now);
+            deadLetter.setLastError(null);
             log.info("Telemetry dead letter {} resolved with {} points for driver {} on attempt {}",
                     deadLetter.getId(), locations.size(), driver.getDriverNumber(), deadLetter.getAttempts());
         } catch (RaceNotFound e) {

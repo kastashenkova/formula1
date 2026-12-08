@@ -14,6 +14,19 @@ import { decodeJwt, isAdminToken } from './utils/jwt';
 const VERIFICATION_STORAGE_KEY = 'f1_verification_progress';
 const PENDING_CREDS_SESSION_KEY = 'f1_pending_credentials';
 
+function readValidStoredToken(): string | null {
+    const saved = localStorage.getItem('f1_jwt_token');
+    if (!saved) {
+        return null;
+    }
+    const payload = decodeJwt(saved);
+    if (payload?.exp && payload.exp * 1000 <= Date.now()) {
+        localStorage.removeItem('f1_jwt_token');
+        return null;
+    }
+    return saved;
+}
+
 function readStoredVerification(): VerificationProgress | null {
     try {
         const raw = localStorage.getItem(VERIFICATION_STORAGE_KEY);
@@ -24,7 +37,7 @@ function readStoredVerification(): VerificationProgress | null {
 }
 
 export function App() {
-    const [token, setToken] = useState<string | null>(() => localStorage.getItem('f1_jwt_token'));
+    const [token, setToken] = useState<string | null>(() => readValidStoredToken());
     const [verification, setVerification] = useState<VerificationProgress | null>(() =>
         readStoredVerification()
     );
@@ -39,6 +52,7 @@ export function App() {
     const [attachedCars, setAttachedCars] = useState<Record<number, AttachedDriverCar>>({});
 
     const handledUrlTokenRef = useRef(false);
+    const activeDriversRequestRef = useRef(0);
 
     const decoded = useMemo(() => decodeJwt(token), [token]);
     const isAdmin = useMemo(() => isAdminToken(token), [token]);
@@ -102,6 +116,15 @@ export function App() {
         [persistVerification, tryAutoLoginAfterFullConfirmation]
     );
 
+    const handleLogout = useCallback(() => {
+        localStorage.removeItem('f1_jwt_token');
+        setToken(null);
+        setRaces([]);
+        setSelectedRaceId('');
+        setDrivers([]);
+        setAttachedCars({});
+    }, []);
+
     useEffect(() => {
         if (handledUrlTokenRef.current) {
             return;
@@ -147,13 +170,22 @@ export function App() {
                 }
             }
             if (event.key === 'f1_jwt_token') {
-                setToken(event.newValue);
+                if (!event.newValue) {
+                    handleLogout();
+                } else {
+                    setToken(event.newValue);
+                }
             }
         };
 
         window.addEventListener('storage', handleStorageSync);
         return () => window.removeEventListener('storage', handleStorageSync);
-    }, [tryAutoLoginAfterFullConfirmation]);
+    }, [tryAutoLoginAfterFullConfirmation, handleLogout]);
+
+    useEffect(() => {
+        window.addEventListener('auth:expired', handleLogout);
+        return () => window.removeEventListener('auth:expired', handleLogout);
+    }, [handleLogout]);
 
     const loadRaces = useCallback(async (preferredRaceId?: string) => {
         setLoadingRaces(true);
@@ -176,6 +208,57 @@ export function App() {
         }
     }, []);
 
+    const loadRaceDriversAndCars = useCallback(
+        async (raceId: string) => {
+            const requestId = ++activeDriversRequestRef.current;
+            if (!token || !raceId) {
+                setDrivers([]);
+                setAttachedCars({});
+                setLoadingDrivers(false);
+                return;
+            }
+
+            setLoadingDrivers(true);
+            try {
+                const [driversRes, savedCars] = await Promise.all([
+                    api.getRaceDrivers(raceId, 0, 30),
+                    api.getRaceCarImages(raceId).catch(() => []),
+                ]);
+
+                if (requestId !== activeDriversRequestRef.current) {
+                    return;
+                }
+
+                setDrivers(driversRes.content);
+                const restored: Record<number, AttachedDriverCar> = {};
+                for (const item of savedCars) {
+                    if (item.driverNumber != null && item.imageUrl) {
+                        restored[item.driverNumber] = {
+                            previewUrl: item.imageUrl,
+                            team: item.team,
+                            status: item.status === 'SUCCESS' ? 'SUCCESS' : 'FALLBACK',
+                            carNumber: item.carNumber,
+                            confidence: item.confidence,
+                            summary: item.summary,
+                            liveryColors: item.liveryColors,
+                        };
+                    }
+                }
+                setAttachedCars(restored);
+            } catch {
+                if (requestId === activeDriversRequestRef.current) {
+                    setDrivers([]);
+                    setAttachedCars({});
+                }
+            } finally {
+                if (requestId === activeDriversRequestRef.current) {
+                    setLoadingDrivers(false);
+                }
+            }
+        },
+        [token]
+    );
+
     useEffect(() => {
         if (!token) {
             return;
@@ -184,55 +267,17 @@ export function App() {
     }, [token, loadRaces]);
 
     useEffect(() => {
-        if (!token || !selectedRaceId) {
-            setDrivers([]);
-            setAttachedCars({});
-            return;
-        }
-        let active = true;
-        setLoadingDrivers(true);
+        void loadRaceDriversAndCars(selectedRaceId);
+    }, [selectedRaceId, loadRaceDriversAndCars]);
 
-        Promise.all([
-            api.getRaceDrivers(selectedRaceId, 0, 30),
-            api.getRaceCarImages(selectedRaceId).catch(() => []),
-        ])
-            .then(([driversRes, savedCars]) => {
-                if (!active) {
-                    return;
-                }
-                setDrivers(driversRes.content);
-                const restored: Record<number, AttachedDriverCar> = {};
-                for (const item of savedCars) {
-                    if (item.driverNumber && item.imageUrl) {
-                        restored[item.driverNumber] = {
-                            previewUrl: item.imageUrl,
-                            team: item.team,
-                            status: item.status,
-                            carNumber: item.carNumber,
-                            confidence: item.confidence,
-                            summary: item.summary,
-                            liveryColors: item.liveryColors,
-                        } as AttachedDriverCar;
-                    }
-                }
-                setAttachedCars(restored);
-            })
-            .catch(() => {
-                if (active) {
-                    setDrivers([]);
-                    setAttachedCars({});
-                }
-            })
-            .finally(() => {
-                if (active) {
-                    setLoadingDrivers(false);
-                }
-            });
-
-        return () => {
-            active = false;
-        };
-    }, [token, selectedRaceId]);
+    const handleRaceImportCompleted = useCallback(
+        async (raceId: string) => {
+            if (raceId === selectedRaceId) {
+                await loadRaceDriversAndCars(raceId);
+            }
+        },
+        [selectedRaceId, loadRaceDriversAndCars]
+    );
 
     const handleAuthenticated = (newToken: string) => {
         sessionStorage.removeItem(PENDING_CREDS_SESSION_KEY);
@@ -247,14 +292,6 @@ export function App() {
             JSON.stringify({ email: progress.email, password })
         );
         persistVerification(progress);
-    };
-
-    const handleLogout = () => {
-        localStorage.removeItem('f1_jwt_token');
-        setToken(null);
-        setRaces([]);
-        setSelectedRaceId('');
-        setDrivers([]);
     };
 
     const handleCarAttached = (driverNumber: number, data: AttachedDriverCar) => {
@@ -296,8 +333,8 @@ export function App() {
                     <div className="header-status">
                         <span className="mono dim">{decoded?.sub ?? 'User'}</span>
                         <span className={`role-badge ${isAdmin ? 'admin' : 'user'}`}>
-              {isAdmin ? 'ADMIN' : 'USER'}
-            </span>
+                            {isAdmin ? 'ADMIN' : 'USER'}
+                        </span>
                         <button type="button" className="btn btn-secondary btn-sm" onClick={handleLogout}>
                             Log out
                         </button>
@@ -313,6 +350,7 @@ export function App() {
                         onSelectRace={setSelectedRaceId}
                         drivers={drivers}
                         onRacesChanged={loadRaces}
+                        onRaceImportCompleted={handleRaceImportCompleted}
                         onCarAttached={handleCarAttached}
                     />
                 )}

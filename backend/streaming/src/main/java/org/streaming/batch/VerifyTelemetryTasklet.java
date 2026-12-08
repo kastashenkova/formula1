@@ -30,7 +30,11 @@ public class VerifyTelemetryTasklet implements Tasklet {
         var drivers = driverRepository.countByRaceRaceId(raceId);
         var skipped = deadLetterRepository.countByDriverRaceRaceId(raceId);
 
-        if (drivers > 0 && skipped == drivers) {
+        if (drivers == 0) {
+            throw new ExternalHTTPError("No drivers found for race " + raceId);
+        }
+
+        if (skipped == drivers) {
             throw new ExternalHTTPError(String.format("Telemetry import failed for all %d drivers", drivers));
         }
 

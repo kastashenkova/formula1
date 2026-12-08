@@ -13,6 +13,7 @@ interface AdminControlsProps {
     onSelectRace?: (raceId: string) => void;
     drivers: DriverResponse[];
     onRacesChanged: (createdRaceId?: string) => Promise<void>;
+    onRaceImportCompleted?: (raceId: string) => Promise<void> | void;
     onCarAttached: (driverNumber: number, data: AttachedDriverCar) => void;
 }
 
@@ -32,6 +33,13 @@ interface ImportProgressState {
 
 const IMPORTING_RACES_STORAGE_KEY = 'f1_importing_race_ids';
 
+function isValidCoordinate(x: number, y: number): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        return false;
+    }
+    return !(Math.abs(x) < 1 && Math.abs(y) < 1);
+}
+
 function readImportingRaceIds(): string[] {
     try {
         const raw = window.localStorage.getItem(IMPORTING_RACES_STORAGE_KEY);
@@ -49,7 +57,7 @@ function writeImportingRaceIds(ids: string[]): void {
     try {
         window.localStorage.setItem(IMPORTING_RACES_STORAGE_KEY, JSON.stringify([...new Set(ids)]));
     } catch {
-        // ignore storage errors
+        return;
     }
 }
 
@@ -79,6 +87,7 @@ export function AdminControls({
                                   onSelectRace,
                                   drivers,
                                   onRacesChanged,
+                                  onRaceImportCompleted,
                                   onCarAttached,
                               }: AdminControlsProps) {
     const currentYear = new Date().getFullYear();
@@ -102,17 +111,25 @@ export function AdminControls({
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
     const racesRef = useRef<RaceResponse[]>(races);
     racesRef.current = races;
 
+    const importingRacesRef = useRef<Record<string, ImportProgressState>>(importingRaces);
+    importingRacesRef.current = importingRaces;
+
+    const onRaceImportCompletedRef = useRef(onRaceImportCompleted);
+    onRaceImportCompletedRef.current = onRaceImportCompleted;
+
     const importingIds = Object.keys(importingRaces);
+    const importingIdsKey = importingIds.join(',');
 
     useEffect(() => {
         setSelectedDriverNumber('');
     }, [selectedRaceId]);
 
     useEffect(() => {
-        if (importingIds.length === 0) {
+        if (!importingIdsKey) {
             return;
         }
 
@@ -125,30 +142,31 @@ export function AdminControls({
             }
 
             const latestRaces = racesRef.current;
+            const currentImporting = importingRacesRef.current;
+            const missingIds = Object.keys(currentImporting).filter(
+                (raceId) => !latestRaces.some((r) => r.raceId === raceId)
+            );
 
-            setImportingRaces((prev) => {
-                const next = { ...prev };
-                let changed = false;
-
-                for (const raceId of Object.keys(next)) {
-                    const exists = latestRaces.some((r) => r.raceId === raceId);
-                    if (!exists) {
-                        delete next[raceId];
-                        changed = true;
-                        setFeedback({
-                            type: 'err',
-                            text: 'Background race import failed and the race was automatically removed',
-                        });
+            if (missingIds.length > 0) {
+                setImportingRaces((prev) => {
+                    const next = { ...prev };
+                    for (const id of missingIds) {
+                        delete next[id];
                     }
-                }
-
-                if (changed) {
                     writeImportingRaceIds(Object.keys(next));
-                }
-                return changed ? next : prev;
-            });
+                    return next;
+                });
+                setFeedback({
+                    type: 'err',
+                    text: 'Background race import failed and the race was automatically removed',
+                });
+            }
 
-            for (const raceId of Object.keys(importingRaces)) {
+            const activeIds = Object.keys(importingRacesRef.current).filter(
+                (id) => !missingIds.includes(id)
+            );
+
+            for (const raceId of activeIds) {
                 const raceObj = racesRef.current.find((r) => r.raceId === raceId);
                 if (!raceObj) {
                     continue;
@@ -178,8 +196,11 @@ export function AdminControls({
 
                         const driverSet = new Set<number>();
                         for (const chunk of chunks) {
-                            samplePoints += chunk.length;
                             for (const pt of chunk) {
+                                if (!isValidCoordinate(pt.x, pt.y)) {
+                                    continue;
+                                }
+                                samplePoints += 1;
                                 driverSet.add(Number(pt.driverNumber));
                             }
                         }
@@ -190,44 +211,50 @@ export function AdminControls({
                         return;
                     }
 
+                    const previousState = importingRacesRef.current[raceId];
+                    if (!previousState) {
+                        continue;
+                    }
+
                     const minExpectedDrivers = Math.max(1, totalDrivers - 2);
                     const hasAllDriversTelemetry =
                         totalDrivers > 0 && samplePoints > 0 && telemetryDrivers >= minExpectedDrivers;
 
-                    setImportingRaces((prev) => {
-                        const current = prev[raceId];
-                        if (!current) {
-                            return prev;
-                        }
+                    const nextStable =
+                        hasAllDriversTelemetry && previousState.samplePoints === samplePoints
+                            ? previousState.stableCount + 1
+                            : 0;
 
-                        const nextStable =
-                            hasAllDriversTelemetry && current.samplePoints === samplePoints
-                                ? current.stableCount + 1
-                                : 0;
-
-                        if (hasAllDriversTelemetry && nextStable >= 1) {
+                    if (hasAllDriversTelemetry && nextStable >= 1) {
+                        setImportingRaces((prev) => {
                             const updated = { ...prev };
                             delete updated[raceId];
                             writeImportingRaceIds(Object.keys(updated));
-                            setFeedback({
-                                type: 'ok',
-                                text: `Race "${raceObj.raceName}" import completed (${totalDrivers} drivers and all telemetry points loaded)`,
-                            });
                             return updated;
-                        }
-
-                        return {
-                            ...prev,
-                            [raceId]: {
-                                driversLoaded: totalDrivers,
-                                telemetryDrivers,
-                                samplePoints,
-                                stableCount: nextStable,
-                            },
-                        };
-                    });
+                        });
+                        setFeedback({
+                            type: 'ok',
+                            text: `Race "${raceObj.raceName}" import completed (${totalDrivers} drivers and all telemetry points loaded)`,
+                        });
+                        await onRaceImportCompletedRef.current?.(raceId);
+                    } else {
+                        setImportingRaces((prev) => {
+                            if (!prev[raceId]) {
+                                return prev;
+                            }
+                            return {
+                                ...prev,
+                                [raceId]: {
+                                    driversLoaded: totalDrivers,
+                                    telemetryDrivers,
+                                    samplePoints,
+                                    stableCount: nextStable,
+                                },
+                            };
+                        });
+                    }
                 } catch {
-                    // keep polling
+                    continue;
                 }
             }
         };
@@ -240,7 +267,7 @@ export function AdminControls({
             cancelled = true;
             window.clearInterval(interval);
         };
-    }, [importingIds.join(','), onRacesChanged]);
+    }, [importingIdsKey, onRacesChanged]);
 
     const handleCreateRace = async (e: FormEvent) => {
         e.preventDefault();
@@ -355,7 +382,7 @@ export function AdminControls({
                 confidence: analysis.confidence,
                 summary: analysis.summary,
                 liveryColors: analysis.liveryColors,
-            } as AttachedDriverCar);
+            });
 
             setLastAnalysis(analysis);
             setCarFile(null);
@@ -560,7 +587,9 @@ export function AdminControls({
                         <div className="vision-summary">
                             <div className="kv-row">
                                 <span className="dim">Model status</span>
-                                <span className="mono">{lastAnalysis.status === "FALLBACK" ? 'Not detected' : lastAnalysis.status}</span>
+                                <span className="mono">
+                                    {lastAnalysis.status === 'FALLBACK' ? 'Not detected' : lastAnalysis.status}
+                                </span>
                             </div>
                             <div className="kv-row">
                                 <span className="dim">Team</span>

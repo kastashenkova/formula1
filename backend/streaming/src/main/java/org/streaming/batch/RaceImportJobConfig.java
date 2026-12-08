@@ -16,7 +16,6 @@ import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.retry.RetryTemplate;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.streaming.clients.RaceHTTPClient;
 import org.streaming.exception.ExternalHTTPError;
@@ -117,7 +116,6 @@ public class RaceImportJobConfig {
     @StepScope
     public DriverTelemetryTasklet driverTelemetryTasklet(
             RaceHTTPClient raceHTTPClient,
-            JdbcTemplate jdbcTemplate,
             DriverRepository driverRepository,
             TelemetryDeadLetterRepository deadLetterRepository,
             @Value("#{jobParameters['" + SESSION_KEY + "']}") Long sessionKey,

@@ -25,12 +25,17 @@ public class TelemetryServiceImpl implements TelemetryService {
             LocalDateTime from,
             Double duration
     ) {
-        if (!raceRepository.existsById(raceId)) {
-            throw new EntityNotFoundException(String.format("Race with id %s not found", raceId));
+        if (duration == null || !Double.isFinite(duration) || duration <= 0 || duration > 300) {
+            throw new IllegalArgumentException("Duration must be between 0 and 300 seconds");
         }
 
         LocalDateTime to = from.plusNanos(Math.round(duration * 1_000_000_000L));
 
-        return telemetryRepository.findAllByRaceIdAndTimestampBetween(raceId, from, to);
+        var points = telemetryRepository.findAllByRaceIdAndTimestampBetween(raceId, from, to);
+        if (points.isEmpty() && !raceRepository.existsById(raceId)) {
+            throw new EntityNotFoundException(String.format("Race with id %s not found", raceId));
+        }
+
+        return points;
     }
 }

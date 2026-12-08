@@ -17,6 +17,7 @@ import org.streaming.config.AppTime;
 import org.streaming.dto.LocationApiResponseDto;
 import org.streaming.entity.TelemetryDeadLetterEntity;
 import org.streaming.exception.ExternalHTTPError;
+import org.streaming.exception.RaceNotFound;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.TelemetryDeadLetterRepository;
 
@@ -62,14 +63,25 @@ public class DriverTelemetryTasklet implements Tasklet {
         try {
             locations = retryTemplate.execute(() -> raceHTTPClient.fetchLocations(sessionKey, driverNumber));
         } catch (RetryException e) {
+            int attempts = Math.toIntExact(e.getRetryCount() + 1);
+            if (e.getLastException() instanceof RaceNotFound error) {
+                skipDead(contribution, error.getMessage(), attempts);
+                return RepeatStatus.FINISHED;
+            }
             if (e.getLastException() instanceof ExternalHTTPError error) {
-                skip(contribution, error, e.getRetryCount() + 1);
+                skip(contribution, error, attempts);
                 return RepeatStatus.FINISHED;
             }
             if (e.getLastException() instanceof RuntimeException runtimeException) {
                 throw runtimeException;
             }
             throw new IllegalStateException(e.getLastException());
+        } catch (RaceNotFound error) {
+            skipDead(contribution, error.getMessage(), 1);
+            return RepeatStatus.FINISHED;
+        } catch (ExternalHTTPError error) {
+            skip(contribution, error, 1);
+            return RepeatStatus.FINISHED;
         }
 
         var driver = driverRepository.getReferenceById(driverId);
@@ -87,13 +99,26 @@ public class DriverTelemetryTasklet implements Tasklet {
         var deadLetter = error.isRetryable()
                 ? TelemetryDeadLetterEntity.pending(driver, attempts, error.getMessage(), now, now.plus(deadLetterBackoff))
                 : TelemetryDeadLetterEntity.dead(driver, attempts, error.getMessage(), now);
-        deadLetterRepository.save(deadLetter);
+        saveDeadLetter(contribution, deadLetter, error.getMessage(), attempts);
+    }
 
+    private void skipDead(StepContribution contribution, String errorMessage, int attempts) {
+        var now = AppTime.now();
+        var driver = driverRepository.getReferenceById(driverId);
+        var deadLetter = TelemetryDeadLetterEntity.dead(driver, attempts, errorMessage, now);
+        saveDeadLetter(contribution, deadLetter, errorMessage, attempts);
+    }
+
+    private void saveDeadLetter(StepContribution contribution,
+                                TelemetryDeadLetterEntity deadLetter,
+                                String errorMessage,
+                                int attempts) {
+        deadLetterRepository.save(deadLetter);
         contribution.incrementWriteSkipCount();
         contribution.setExitStatus(new ExitStatus(COMPLETED_WITH_SKIPS));
 
         log.warn("Skipped telemetry for driver {} (session {}) after {} attempts, saved as {}: {}",
-                driverNumber, sessionKey, attempts, deadLetter.getStatus(), error.getMessage());
+                driverNumber, sessionKey, attempts, deadLetter.getStatus(), errorMessage);
     }
 
     private void pause() {

@@ -1,4 +1,5 @@
 import type {
+    AnalysisStatus,
     CarAnalysisResponse,
     DriverResponse,
     RaceResponse,
@@ -133,7 +134,10 @@ function normalizeDriver(raw: Record<string, unknown>): DriverResponse {
     } as DriverResponse;
 }
 
-function parseCarAnalysisDto(raw: Record<string, unknown>) {
+function parseCarAnalysisDto(raw: Record<string, unknown>): CarAnalysisResponse & {
+    imageUrl: string | null;
+    driverNumber: number;
+} {
     const resultObj = (
         raw.result && typeof raw.result === 'object' ? raw.result : raw
     ) as Record<string, unknown>;
@@ -151,9 +155,12 @@ function parseCarAnalysisDto(raw: Record<string, unknown>) {
                 : `${BASE_URL}${rawImageUrl}`
             : null;
 
+    const status: AnalysisStatus =
+        String(raw.status ?? '').toUpperCase() === 'SUCCESS' ? 'SUCCESS' : 'FALLBACK';
+
     return {
         id: String(raw.id ?? ''),
-        status: String(raw.status ?? 'UNKNOWN'),
+        status,
         team: typeof resultObj.team === 'string' ? resultObj.team : null,
         carNumber: typeof rawCarNumber === 'number' ? rawCarNumber : null,
         driver: typeof resultObj.driver === 'string' ? resultObj.driver : null,
@@ -328,10 +335,7 @@ export const api = {
             body: formData,
         });
 
-        return parseCarAnalysisDto(raw) as unknown as CarAnalysisResponse & {
-            imageUrl?: string | null;
-            driverNumber?: number | null;
-        };
+        return parseCarAnalysisDto(raw);
     },
 
     async getRaceCarImages(raceId: string) {
