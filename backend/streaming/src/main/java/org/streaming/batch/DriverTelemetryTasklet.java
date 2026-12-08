@@ -1,8 +1,6 @@
 package org.streaming.batch;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -15,6 +13,7 @@ import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.core.retry.RetryException;
 import org.springframework.core.retry.RetryTemplate;
 import org.streaming.clients.RaceHTTPClient;
+import org.streaming.config.AppTime;
 import org.streaming.dto.LocationApiResponseDto;
 import org.streaming.entity.TelemetryDeadLetterEntity;
 import org.streaming.exception.ExternalHTTPError;
@@ -83,7 +82,7 @@ public class DriverTelemetryTasklet implements Tasklet {
     }
 
     private void skip(StepContribution contribution, ExternalHTTPError error, int attempts) {
-        var now = LocalDateTime.now(ZoneId.of("Europe/Kyiv"));
+        var now = AppTime.now();
         var driver = driverRepository.getReferenceById(driverId);
         var deadLetter = error.isRetryable()
                 ? TelemetryDeadLetterEntity.pending(driver, attempts, error.getMessage(), now, now.plus(deadLetterBackoff))

@@ -1,6 +1,9 @@
 package org.streaming.repository;
 
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 import org.streaming.entity.TelemetryDeadLetterEntity;
@@ -9,4 +12,7 @@ import org.streaming.entity.TelemetryDeadLetterEntity;
 public interface TelemetryDeadLetterRepository extends JpaRepository<TelemetryDeadLetterEntity, Long> {
 
     long countByDriverRaceRaceId(UUID raceId);
+
+    List<TelemetryDeadLetterEntity> findByStatusAndNextRetryAtLessThanEqualOrderByNextRetryAt(
+            String status, LocalDateTime now, Limit limit);
 }
