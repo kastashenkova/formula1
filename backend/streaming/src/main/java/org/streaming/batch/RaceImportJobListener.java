@@ -2,6 +2,7 @@ package org.streaming.batch;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -84,7 +85,8 @@ public class RaceImportJobListener implements JobExecutionListener {
         }
 
         var startTime = jobExecution.getStartTime();
-        var duration = startTime == null ? Duration.ZERO : Duration.between(startTime, LocalDateTime.now());
+        LocalDateTime timeNow = LocalDateTime.now(ZoneId.of("Europe/Kyiv"));
+        var duration = startTime == null ? Duration.ZERO : Duration.between(startTime, timeNow);
 
         log.info("Race import job {} for race {} finished with status {} in {} s: drivers={}, imported={}, skipped={}, telemetry points={}",
                 jobExecution.getId(), raceId, jobExecution.getStatus(), duration.toSeconds(),
