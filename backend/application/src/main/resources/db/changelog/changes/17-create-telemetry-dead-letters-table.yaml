@@ -1,0 +1,59 @@
+databaseChangeLog:
+  - changeSet:
+      id: 17-create-telemetry-dead-letters-table
+      author: formula1_team
+      changes:
+        - createTable:
+            tableName: telemetry_dead_letters
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: driver_id
+                  type: uuid
+                  constraints:
+                    nullable: false
+                    foreignKeyName: fk_telemetry_dead_letters_drivers
+                    references: drivers(id)
+                    deleteCascade: true
+              - column:
+                  name: status
+                  type: varchar(20)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: attempts
+                  type: integer
+                  constraints:
+                    nullable: false
+              - column:
+                  name: last_error
+                  type: varchar(1000)
+              - column:
+                  name: next_retry_at
+                  type: timestamp
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: timestamp
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: timestamp
+                  constraints:
+                    nullable: false
+        - createIndex:
+            tableName: telemetry_dead_letters
+            indexName: idx_telemetry_dead_letters_status_next_retry
+            columns:
+              - column:
+                  name: status
+              - column:
+                  name: next_retry_at

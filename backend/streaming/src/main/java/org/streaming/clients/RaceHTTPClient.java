@@ -80,12 +80,14 @@ public class RaceHTTPClient {
                         throw new RaceNotFound(notFoundMessage);
                     })
                     .onStatus(status -> status.is5xxServerError() || status.is4xxClientError(), (request, response) -> {
-                        throw new ExternalHTTPError(String.format("Receive unexpected error from api, status %s", response.getStatusCode()));
+                        var statusCode = response.getStatusCode();
+                        throw new ExternalHTTPError(String.format("Receive unexpected error from api, status %s", statusCode),
+                                statusCode.is5xxServerError() || statusCode.isSameCodeAs(HttpStatus.TOO_MANY_REQUESTS));
                     })
                     .body(type);
         } catch (ResourceAccessException e) {
             // Connection failures and timeouts
-            throw new ExternalHTTPError(String.format("Api is unreachable: %s", e.getMessage()));
+            throw new ExternalHTTPError(String.format("Api is unreachable: %s", e.getMessage()), true);
         }
 
         return responseList != null ? responseList : List.of();
