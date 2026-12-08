@@ -133,7 +133,7 @@ public class RaceImportJobConfig {
                 .multiplier(2)
                 .predicate(e -> e instanceof ExternalHTTPError error && error.isRetryable())
                 .build());
-        return new DriverTelemetryTasklet(raceHTTPClient, jdbcTemplate, driverRepository, deadLetterRepository,
+        return new DriverTelemetryTasklet(raceHTTPClient, driverRepository, deadLetterRepository,
                 retryTemplate, sessionKey.intValue(), UUID.fromString(driverId), driverNumber,
                 requestDelayMs, deadLetterBackoff);
     }
