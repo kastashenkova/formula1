@@ -1,6 +1,5 @@
 package org.streaming.batch;
 
-import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -20,6 +19,7 @@ import org.streaming.entity.TelemetryDeadLetterEntity;
 import org.streaming.exception.ExternalHTTPError;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.TelemetryDeadLetterRepository;
+import org.streaming.scheduler.TelemetryDeadLetterRetryScheduler;
 
 public class DriverTelemetryTasklet implements Tasklet {
     private static final Logger log = LoggerFactory.getLogger(DriverTelemetryTasklet.class);
@@ -71,28 +71,14 @@ public class DriverTelemetryTasklet implements Tasklet {
                     .toList();
 
             if (!validLocations.isEmpty()) {
-                jdbcTemplate.batchUpdate(
-                        INSERT_SQL,
-                        validLocations,
-                        1000,
-                        (ps, loc) -> {
-                            ps.setObject(1, UUID.randomUUID());
-                            ps.setInt(2, loc.x());
-                            ps.setInt(3, loc.y());
-                            ps.setTimestamp(4, Timestamp.valueOf(
-                                    loc.date().withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime()
-                            ));
-                            ps.setObject(5, driverId);
-                        }
-                );
+                TelemetryDeadLetterRetryScheduler.updateBatch(driverId, validLocations, jdbcTemplate, INSERT_SQL);
                 contribution.incrementWriteCount(validLocations.size());
             }
 
             log.info("Imported {} telemetry points for driver {} (session {})",
                     validLocations.size(), driverNumber, sessionKey);
-        } catch (RetryException e) {
-            e.getCause();
-            Throwable cause = e.getCause();
+        } catch (RetryException | ExternalHTTPError e) {
+            Throwable cause = (e instanceof RetryException && e.getCause() != null) ? e.getCause() : e;
 
             log.warn("Failed to import telemetry for driver {} (session {}), recording dead letter: {}",
                     driverNumber, sessionKey, cause.getMessage());

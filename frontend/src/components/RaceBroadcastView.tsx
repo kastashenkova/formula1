@@ -70,7 +70,10 @@ const DRIVER_COLORS = [
 ];
 
 const CHUNK_SECONDS = 60;
-const PARALLEL_BATCH_SIZE = 6;
+const INITIAL_BUFFER_MINUTES = 10;
+const OUTLINE_SAMPLE_MINUTES = [15, 16, 17];
+const LOOKAHEAD_MINUTES = 6;
+const PARALLEL_BATCH_SIZE = 3;
 const MAX_RACE_MINUTES = 180;
 const EMPTY_CHUNKS_TO_FINISH = 5;
 const MAX_INTERPOLATION_GAP_MS = 6000;
@@ -97,7 +100,6 @@ function removeImportingRaceId(raceId: string): void {
             window.localStorage.setItem(IMPORTING_RACES_STORAGE_KEY, JSON.stringify([...current]));
         }
     } catch {
-        // ignore storage errors
     }
 }
 
@@ -184,6 +186,136 @@ function sanitizeDriverTrack(rawPoints: TelemetryPoint[]): TelemetryPoint[] {
     return cleaned;
 }
 
+function getLongestContiguousSegment(points: TelemetryPoint[]): TelemetryPoint[] {
+    if (points.length === 0) {
+        return [];
+    }
+    let bestStart = 0;
+    let bestLen = 1;
+    let currStart = 0;
+
+    for (let i = 1; i < points.length; i++) {
+        if (points[i].timeMs - points[i - 1].timeMs > MAX_INTERPOLATION_GAP_MS) {
+            const len = i - currStart;
+            if (len > bestLen) {
+                bestLen = len;
+                bestStart = currStart;
+            }
+            currStart = i;
+        }
+    }
+
+    const tailLen = points.length - currStart;
+    if (tailLen > bestLen) {
+        bestLen = tailLen;
+        bestStart = currStart;
+    }
+
+    return points.slice(bestStart, bestStart + bestLen);
+}
+
+function extractBestOutlineFromBuckets(buckets: Record<number, TelemetryPoint[]>): TelemetryPoint[] {
+    let bestSegment: TelemetryPoint[] = [];
+    for (const rawList of Object.values(buckets)) {
+        const cleaned = sanitizeDriverTrack(rawList);
+        const segment = getLongestContiguousSegment(cleaned);
+        if (segment.length > bestSegment.length) {
+            bestSegment = segment;
+        }
+    }
+    return bestSegment;
+}
+
+function buildClosedTrackPath(
+    points: TelemetryPoint[],
+    toPixel: (x: number, y: number) => { px: number; py: number }
+): string {
+    const segment = getLongestContiguousSegment(points);
+    if (segment.length < 10) {
+        return '';
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of segment) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+    }
+    const diag = Math.hypot(maxX - minX, maxY - minY) || 1;
+
+    const startTime = segment[0].timeMs;
+    let startIdx = 0;
+    while (startIdx < segment.length - 10 && segment[startIdx].timeMs - startTime < 8000) {
+        startIdx++;
+    }
+
+    const anchor = segment[startIdx];
+    let bestEndIdx = -1;
+    let bestDist = Infinity;
+
+    for (let i = startIdx + 10; i < segment.length; i++) {
+        const elapsed = segment[i].timeMs - anchor.timeMs;
+        if (elapsed < 50_000) {
+            continue;
+        }
+        if (elapsed > 165_000) {
+            break;
+        }
+        const d = Math.hypot(segment[i].x - anchor.x, segment[i].y - anchor.y);
+        if (d < bestDist) {
+            bestDist = d;
+            bestEndIdx = i;
+        }
+    }
+
+    const isClosedLoop = bestEndIdx !== -1 && bestDist < diag * 0.14;
+    const slice = isClosedLoop
+        ? segment.slice(startIdx, bestEndIdx + 1)
+        : segment.slice(startIdx, Math.min(segment.length, startIdx + 900));
+
+    const step = Math.max(1, Math.floor(slice.length / 450));
+    const commands: string[] = [];
+
+    for (let i = 0; i < slice.length; i += step) {
+        const { px, py } = toPixel(slice[i].x, slice[i].y);
+        commands.push(`${commands.length === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
+    }
+
+    if (isClosedLoop && commands.length > 2) {
+        commands.push('Z');
+    }
+
+    return commands.join(' ');
+}
+
+function buildSegmentedTrajectoryPath(
+    points: TelemetryPoint[],
+    toPixel: (x: number, y: number) => { px: number; py: number }
+): string {
+    if (points.length < 2) {
+        return '';
+    }
+
+    const step = Math.max(1, Math.floor(points.length / 600));
+    const commands: string[] = [];
+    let prevPoint: TelemetryPoint | null = null;
+
+    for (let i = 0; i < points.length; i += step) {
+        const pt = points[i];
+        const isDiscontinuous =
+            prevPoint === null || pt.timeMs - prevPoint.timeMs > MAX_INTERPOLATION_GAP_MS;
+        const { px, py } = toPixel(pt.x, pt.y);
+        commands.push(`${isDiscontinuous ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
+        prevPoint = pt;
+    }
+
+    return commands.join(' ');
+}
+
 async function probeRaceReadiness(race: RaceResponse): Promise<{
     hasDrivers: boolean;
     allDriversHaveTelemetry: boolean;
@@ -266,7 +398,7 @@ export function RaceBroadcastView({
 
                 await Promise.all(
                     races.map(async (race) => {
-                        if (currentReady[race.raceId] === true && !importingSet.has(race.raceId)) {
+                        if (currentReady[race.raceId] && !importingSet.has(race.raceId)) {
                             updates[race.raceId] = true;
                             return;
                         }
@@ -352,7 +484,7 @@ export function RaceBroadcastView({
     const visibleRaces = useMemo(() => {
         const importingSet = readImportingRaceIds();
         return races.filter(
-            (race) => readyRaceIds[race.raceId] === true && !importingSet.has(race.raceId)
+            (race) => readyRaceIds[race.raceId] && !importingSet.has(race.raceId)
         );
     }, [races, readyRaceIds]);
 
@@ -363,8 +495,11 @@ export function RaceBroadcastView({
     const [loadProgressText, setLoadProgressText] = useState('');
     const [loadPercent, setLoadPercent] = useState(0);
     const [loadError, setLoadError] = useState<string | null>(null);
+    const [isStreamComplete, setIsStreamComplete] = useState(false);
+    const [bufferedMinutes, setBufferedMinutes] = useState(0);
 
     const [pointsByDriver, setPointsByDriver] = useState<Record<number, TelemetryPoint[]>>({});
+    const [outlinePoints, setOutlinePoints] = useState<TelemetryPoint[]>([]);
     const [raceTimeRange, setRaceTimeRange] = useState<{ startMs: number; endMs: number } | null>(null);
 
     const [isPlaying, setIsPlaying] = useState(false);
@@ -377,7 +512,9 @@ export function RaceBroadcastView({
     const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 960, height: 540 });
 
     const stageRef = useRef<HTMLDivElement | null>(null);
-    const activeRaceRef = useRef<string>('');
+    const streamControllerRef = useRef<{ raceId: string; cancelled: boolean }>({ raceId: '', cancelled: true });
+    const playbackMsRef = useRef<number>(0);
+    playbackMsRef.current = playbackMs;
     const wasPlayingBeforeScrubRef = useRef(false);
 
     useEffect(() => {
@@ -405,45 +542,128 @@ export function RaceBroadcastView({
         return Number.isFinite(parsed) ? parsed : null;
     }, [selectedRace?.raceDate]);
 
-    const loadAllRaceTelemetry = useCallback(async (raceId: string, baseStartMs: number) => {
-        activeRaceRef.current = raceId;
+    const startRaceTelemetryStream = useCallback(async (raceId: string, baseStartMs: number) => {
+        streamControllerRef.current.cancelled = true;
+        const controller = { raceId, cancelled: false };
+        streamControllerRef.current = controller;
+
         setLoadState('loading');
         setLoadError(null);
         setLoadPercent(0);
-        setLoadProgressText('Preparing full race telemetry download...');
+        setLoadProgressText('Buffering initial race telemetry...');
+        setIsStreamComplete(false);
+        setBufferedMinutes(0);
         setIsPlaying(false);
         setPointsByDriver({});
+        setOutlinePoints([]);
         setRaceTimeRange(null);
         setSelectedModalDriverNumber(null);
         setShowStandingsModal(false);
 
-        const bucketByDriver: Record<number, TelemetryPoint[]> = {};
+        const rawBucketByDriver: Record<number, TelemetryPoint[]> = {};
+        const sanitizedByDriver: Record<number, TelemetryPoint[]> = {};
+        const fetchedMinutes = new Set<number>();
+        const emptyMinutes = new Set<number>();
+
         let foundAnyData = false;
-        let consecutiveEmptyChunks = 0;
-        let totalChunksFetched = 0;
+        let nonEmptyChunksCount = 0;
+        let detectedEndMinute = MAX_RACE_MINUTES;
+        let globalMinMs = Infinity;
+        let globalMaxMs = -Infinity;
+        let playbackStarted = false;
+        let hasLockedOutline = false;
 
         try {
-            const driversPage = await api.getRaceDrivers(raceId, 0, 50);
-            const expectedDriverCount = driversPage.content.length;
+            const [driversPage, ...outlineChunks] = await Promise.all([
+                api.getRaceDrivers(raceId, 0, 50),
+                ...OUTLINE_SAMPLE_MINUTES.map((offsetMin) =>
+                    api
+                        .getTelemetryPoints(
+                            raceId,
+                            formatLocalDateTimeParam(baseStartMs + offsetMin * CHUNK_SECONDS * 1000),
+                            CHUNK_SECONDS
+                        )
+                        .catch(() => [])
+                ),
+            ]);
 
-            if (activeRaceRef.current !== raceId) {
+            if (controller.cancelled) {
                 return;
             }
 
+            const expectedDriverCount = driversPage.content.length;
             if (expectedDriverCount === 0) {
                 setLoadState('empty');
                 setLoadPercent(100);
                 return;
             }
 
-            for (let minuteOffset = 0; minuteOffset < MAX_RACE_MINUTES; minuteOffset += PARALLEL_BATCH_SIZE) {
-                if (activeRaceRef.current !== raceId) {
-                    return;
+            const outlineBuckets: Record<number, TelemetryPoint[]> = {};
+            for (const rawChunk of outlineChunks) {
+                for (const item of rawChunk) {
+                    const timeMs = parseUtcLocalDateTime(item.timestamp);
+                    if (!Number.isFinite(timeMs) || !Number.isFinite(item.x) || !Number.isFinite(item.y)) {
+                        continue;
+                    }
+                    if (!outlineBuckets[item.driverNumber]) {
+                        outlineBuckets[item.driverNumber] = [];
+                    }
+                    outlineBuckets[item.driverNumber].push({
+                        driverNumber: item.driverNumber,
+                        x: item.x,
+                        y: item.y,
+                        timestamp: item.timestamp,
+                        timeMs,
+                    });
+                }
+            }
+
+            const initialOutline = extractBestOutlineFromBuckets(outlineBuckets);
+            if (initialOutline.length >= 120) {
+                hasLockedOutline = true;
+                setOutlinePoints(initialOutline);
+            }
+
+            const minRequiredDrivers = Math.max(1, expectedDriverCount - 2);
+
+            while (!controller.cancelled) {
+                const activePlayheadMs = playbackStarted ? playbackMsRef.current : baseStartMs;
+                const playheadMinute = Math.max(
+                    0,
+                    Math.min(
+                        detectedEndMinute - 1,
+                        Math.floor((activePlayheadMs - baseStartMs) / (CHUNK_SECONDS * 1000))
+                    )
+                );
+
+                const candidates: number[] = [];
+                const seenCandidates = new Set<number>();
+
+                for (
+                    let m = playheadMinute;
+                    m < Math.min(detectedEndMinute, playheadMinute + LOOKAHEAD_MINUTES);
+                    m++
+                ) {
+                    if (!fetchedMinutes.has(m)) {
+                        candidates.push(m);
+                        seenCandidates.add(m);
+                    }
                 }
 
-                const batchOffsets: number[] = [];
-                for (let i = 0; i < PARALLEL_BATCH_SIZE && minuteOffset + i < MAX_RACE_MINUTES; i++) {
-                    batchOffsets.push(minuteOffset + i);
+                for (let m = 0; m < detectedEndMinute && candidates.length < PARALLEL_BATCH_SIZE * 2; m++) {
+                    if (!fetchedMinutes.has(m) && !seenCandidates.has(m)) {
+                        candidates.push(m);
+                        seenCandidates.add(m);
+                    }
+                }
+
+                if (candidates.length === 0) {
+                    break;
+                }
+
+                const batchOffsets = candidates.slice(0, PARALLEL_BATCH_SIZE);
+                for (const offset of batchOffsets) {
+                    fetchedMinutes.add(offset);
                 }
 
                 const batchResults = await Promise.all(
@@ -457,121 +677,186 @@ export function RaceBroadcastView({
                     })
                 );
 
-                if (activeRaceRef.current !== raceId) {
+                if (controller.cancelled) {
                     return;
                 }
 
-                totalChunksFetched += batchResults.length;
+                const touchedDrivers = new Set<number>();
 
-                for (const rawChunk of batchResults) {
+                batchResults.forEach((rawChunk, idx) => {
+                    const offsetMin = batchOffsets[idx];
                     if (rawChunk.length === 0) {
-                        consecutiveEmptyChunks += 1;
+                        emptyMinutes.add(offsetMin);
                     } else {
                         foundAnyData = true;
-                        consecutiveEmptyChunks = 0;
+                        nonEmptyChunksCount += 1;
                         for (const item of rawChunk) {
                             const timeMs = parseUtcLocalDateTime(item.timestamp);
                             if (!Number.isFinite(timeMs) || !Number.isFinite(item.x) || !Number.isFinite(item.y)) {
                                 continue;
                             }
-                            if (!bucketByDriver[item.driverNumber]) {
-                                bucketByDriver[item.driverNumber] = [];
+                            if (!rawBucketByDriver[item.driverNumber]) {
+                                rawBucketByDriver[item.driverNumber] = [];
                             }
-                            bucketByDriver[item.driverNumber].push({
+                            rawBucketByDriver[item.driverNumber].push({
                                 driverNumber: item.driverNumber,
                                 x: item.x,
                                 y: item.y,
                                 timestamp: item.timestamp,
                                 timeMs,
                             });
+                            touchedDrivers.add(item.driverNumber);
                         }
+                    }
+                });
+
+                if (touchedDrivers.size > 0) {
+                    for (const driverNum of touchedDrivers) {
+                        const cleaned = sanitizeDriverTrack(rawBucketByDriver[driverNum]);
+                        if (cleaned.length > 0) {
+                            sanitizedByDriver[driverNum] = cleaned;
+                            if (cleaned[0].timeMs < globalMinMs) {
+                                globalMinMs = cleaned[0].timeMs;
+                            }
+                            const lastPt = cleaned[cleaned.length - 1];
+                            if (lastPt.timeMs > globalMaxMs) {
+                                globalMaxMs = lastPt.timeMs;
+                            }
+                        }
+                    }
+
+                    if (!hasLockedOutline) {
+                        const fallbackOutline = extractBestOutlineFromBuckets(sanitizedByDriver);
+                        if (fallbackOutline.length > 0) {
+                            if (fallbackOutline.length >= 250) {
+                                hasLockedOutline = true;
+                            }
+                            setOutlinePoints(fallbackOutline);
+                        }
+                    }
+
+                    setPointsByDriver({ ...sanitizedByDriver });
+                    if (Number.isFinite(globalMinMs) && Number.isFinite(globalMaxMs) && globalMaxMs > globalMinMs) {
+                        setRaceTimeRange({ startMs: globalMinMs, endMs: globalMaxMs });
                     }
                 }
 
-                const loadedDriversCount = Object.keys(bucketByDriver).length;
-                const estimatedTotalChunks = foundAnyData ? 120 : 30;
-                const progress = Math.min(95, Math.round((totalChunksFetched / estimatedTotalChunks) * 100));
-                setLoadPercent(progress);
-                setLoadProgressText(
-                    `Downloaded ${totalChunksFetched} min of session (${loadedDriversCount}/${expectedDriverCount} drivers)...`
-                );
+                setBufferedMinutes(nonEmptyChunksCount);
 
-                if (foundAnyData && consecutiveEmptyChunks >= EMPTY_CHUNKS_TO_FINISH) {
+                if (!foundAnyData && fetchedMinutes.size >= 30) {
+                    detectedEndMinute = 0;
                     break;
                 }
-                if (!foundAnyData && totalChunksFetched >= 30) {
-                    break;
+
+                if (foundAnyData) {
+                    let trailingEmpty = 0;
+                    const maxFetched = Math.max(...fetchedMinutes);
+                    for (let m = maxFetched; m >= 0; m--) {
+                        if (!fetchedMinutes.has(m)) {
+                            break;
+                        }
+                        if (emptyMinutes.has(m)) {
+                            trailingEmpty += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (trailingEmpty >= EMPTY_CHUNKS_TO_FINISH) {
+                        detectedEndMinute = Math.min(detectedEndMinute, maxFetched - trailingEmpty + 1);
+                    }
+                }
+
+                const loadedDriversWithPoints = Object.keys(sanitizedByDriver).length;
+                const hasInitialBuffer =
+                    loadedDriversWithPoints >= minRequiredDrivers &&
+                    Number.isFinite(globalMinMs) &&
+                    Number.isFinite(globalMaxMs) &&
+                    globalMaxMs > globalMinMs &&
+                    (nonEmptyChunksCount >= INITIAL_BUFFER_MINUTES || fetchedMinutes.size >= detectedEndMinute);
+
+                if (!playbackStarted) {
+                    const initPct = Math.min(95, Math.round((nonEmptyChunksCount / INITIAL_BUFFER_MINUTES) * 100));
+                    setLoadPercent(initPct);
+                    setLoadProgressText(
+                        `Buffering initial stream (${nonEmptyChunksCount}/${INITIAL_BUFFER_MINUTES} min, ${loadedDriversWithPoints}/${expectedDriverCount} drivers)...`
+                    );
+
+                    if (hasInitialBuffer) {
+                        playbackStarted = true;
+                        setPlaybackMs(globalMinMs);
+                        setLoadPercent(100);
+                        setLoadState('ready');
+                        setIsPlaying(true);
+                    }
                 }
             }
 
-            if (activeRaceRef.current !== raceId) {
+            if (controller.cancelled) {
                 return;
             }
 
-            const sanitizedMap: Record<number, TelemetryPoint[]> = {};
-            let globalMinMs = Infinity;
-            let globalMaxMs = -Infinity;
+            setIsStreamComplete(true);
 
-            for (const [key, rawList] of Object.entries(bucketByDriver)) {
-                const num = Number(key);
-                const cleaned = sanitizeDriverTrack(rawList);
-                if (cleaned.length > 0) {
-                    sanitizedMap[num] = cleaned;
-                    if (cleaned[0].timeMs < globalMinMs) {
-                        globalMinMs = cleaned[0].timeMs;
-                    }
-                    const lastPt = cleaned[cleaned.length - 1];
-                    if (lastPt.timeMs > globalMaxMs) {
-                        globalMaxMs = lastPt.timeMs;
-                    }
-                }
-            }
-
-            const loadedDriversWithPoints = Object.keys(sanitizedMap).length;
-            const minRequiredDrivers = Math.max(1, expectedDriverCount - 2);
-
+            const finalDriversCount = Object.keys(sanitizedByDriver).length;
             if (
-                loadedDriversWithPoints < minRequiredDrivers ||
-                !Number.isFinite(globalMinMs) ||
-                !Number.isFinite(globalMaxMs) ||
-                globalMaxMs <= globalMinMs
+                !playbackStarted &&
+                (finalDriversCount < minRequiredDrivers ||
+                    !Number.isFinite(globalMinMs) ||
+                    !Number.isFinite(globalMaxMs) ||
+                    globalMaxMs <= globalMinMs)
             ) {
                 setLoadState('empty');
                 setLoadPercent(100);
                 return;
             }
 
-            setPointsByDriver(sanitizedMap);
-            setRaceTimeRange({ startMs: globalMinMs, endMs: globalMaxMs });
-            setPlaybackMs(globalMinMs);
-            setLoadPercent(100);
-            setLoadState('ready');
-            setIsPlaying(true);
+            if (!playbackStarted) {
+                setPlaybackMs(globalMinMs);
+                setLoadPercent(100);
+                setLoadState('ready');
+                setIsPlaying(true);
+            }
         } catch (err) {
-            if (activeRaceRef.current !== raceId) {
+            if (controller.cancelled) {
                 return;
             }
-            setLoadState('error');
-            setLoadError(
-                err instanceof ApiError
-                    ? err.message
-                    : 'Failed to download complete race telemetry.'
-            );
+            if (!playbackStarted) {
+                setLoadState('error');
+                setLoadError(
+                    err instanceof ApiError
+                        ? err.message
+                        : 'Failed to stream race telemetry.'
+                );
+            } else {
+                setIsStreamComplete(true);
+            }
         }
     }, []);
 
     useEffect(() => {
         if (readySelectedRaceId && raceDateStartMs !== null) {
-            void loadAllRaceTelemetry(readySelectedRaceId, raceDateStartMs);
+            void startRaceTelemetryStream(readySelectedRaceId, raceDateStartMs);
         } else {
-            activeRaceRef.current = '';
+            streamControllerRef.current.cancelled = true;
             setLoadState('idle');
             setPointsByDriver({});
+            setOutlinePoints([]);
             setRaceTimeRange(null);
             setIsPlaying(false);
+            setIsStreamComplete(false);
             setShowStandingsModal(false);
         }
-    }, [readySelectedRaceId, raceDateStartMs, loadAllRaceTelemetry]);
+
+        return () => {
+            streamControllerRef.current.cancelled = true;
+        };
+    }, [readySelectedRaceId, raceDateStartMs, startRaceTelemetryStream]);
+
+    const isBufferingAhead =
+        loadState === 'ready' &&
+        !isStreamComplete &&
+        raceTimeRange !== null &&
+        playbackMs >= raceTimeRange.endMs - 250;
 
     useEffect(() => {
         if (loadState !== 'ready' || !isPlaying || isScrubbing || !raceTimeRange) {
@@ -587,9 +872,14 @@ export function RaceBroadcastView({
                 const deltaMs = Math.min(elapsed, 120);
                 lastFrameTime = now;
                 setPlaybackMs((prev) => {
+                    if (!isStreamComplete && prev >= raceTimeRange.endMs - 250) {
+                        return prev;
+                    }
                     const next = prev + deltaMs * playbackSpeed;
                     if (next >= raceTimeRange.endMs) {
-                        setIsPlaying(false);
+                        if (isStreamComplete) {
+                            setIsPlaying(false);
+                        }
                         return raceTimeRange.endMs;
                     }
                     return next;
@@ -600,10 +890,13 @@ export function RaceBroadcastView({
 
         frameId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(frameId);
-    }, [loadState, isPlaying, isScrubbing, playbackSpeed, raceTimeRange]);
+    }, [loadState, isPlaying, isScrubbing, playbackSpeed, raceTimeRange, isStreamComplete]);
 
     const isRaceFinished =
-        loadState === 'ready' && raceTimeRange !== null && playbackMs >= raceTimeRange.endMs - 100;
+        loadState === 'ready' &&
+        isStreamComplete &&
+        raceTimeRange !== null &&
+        playbackMs >= raceTimeRange.endMs - 100;
 
     useEffect(() => {
         if (isRaceFinished) {
@@ -617,7 +910,10 @@ export function RaceBroadcastView({
         let minY = Infinity;
         let maxY = -Infinity;
 
-        for (const list of Object.values(pointsByDriver)) {
+        const sourceLists =
+            outlinePoints.length >= 20 ? [outlinePoints] : Object.values(pointsByDriver);
+
+        for (const list of sourceLists) {
             for (const pt of list) {
                 if (pt.x < minX) minX = pt.x;
                 if (pt.x > maxX) maxX = pt.x;
@@ -638,7 +934,7 @@ export function RaceBroadcastView({
             spanX: Math.max(maxX - minX, 1),
             spanY: Math.max(maxY - minY, 1),
         };
-    }, [pointsByDriver]);
+    }, [outlinePoints, pointsByDriver]);
 
     const projection = useMemo(() => {
         if (!bounds) {
@@ -668,50 +964,52 @@ export function RaceBroadcastView({
 
     const startFinishWorld = useMemo<StartFinishWorld | null>(() => {
         const lists = Object.values(pointsByDriver).filter((l) => l.length > 0);
-        if (lists.length === 0) {
+        const referenceList =
+            outlinePoints.length >= 10
+                ? outlinePoints
+                : lists.reduce<TelemetryPoint[]>(
+                    (acc, cur) => (cur.length > acc.length ? cur : acc),
+                    []
+                );
+
+        if (referenceList.length < 4) {
             return null;
         }
 
-        let bestList: TelemetryPoint[] = [];
-        for (const list of lists) {
-            if (list.length > bestList.length) {
-                bestList = list;
-            }
-        }
-        if (bestList.length < 4) {
-            return null;
+        let gridX = referenceList[0].x;
+        let gridY = referenceList[0].y;
+
+        if (lists.length > 0) {
+            const firstXs = lists.map((l) => l[0].x).sort((a, b) => a - b);
+            const firstYs = lists.map((l) => l[0].y).sort((a, b) => a - b);
+            const mid = Math.floor(lists.length / 2);
+            gridX = firstXs[mid];
+            gridY = firstYs[mid];
         }
 
-        const firstXs = lists.map((l) => l[0].x).sort((a, b) => a - b);
-        const firstYs = lists.map((l) => l[0].y).sort((a, b) => a - b);
-        const mid = Math.floor(lists.length / 2);
-        const gridX = firstXs[mid];
-        const gridY = firstYs[mid];
-
-        const searchLimit = Math.min(bestList.length, 1200);
         let bestIdx = 0;
         let minDist = Infinity;
-        for (let i = 0; i < searchLimit; i++) {
-            const d = Math.hypot(bestList[i].x - gridX, bestList[i].y - gridY);
+        for (let i = 0; i < referenceList.length; i++) {
+            const d = Math.hypot(referenceList[i].x - gridX, referenceList[i].y - gridY);
             if (d < minDist) {
                 minDist = d;
                 bestIdx = i;
             }
         }
 
-        const pPrev = bestList[Math.max(0, bestIdx - 3)];
-        const pNext = bestList[Math.min(bestList.length - 1, bestIdx + 3)];
+        const pPrev = referenceList[Math.max(0, bestIdx - 3)];
+        const pNext = referenceList[Math.min(referenceList.length - 1, bestIdx + 3)];
         const dx = pNext.x - pPrev.x;
         const dy = pNext.y - pPrev.y;
         const len = Math.hypot(dx, dy) || 1;
 
         return {
-            x: bestList[bestIdx].x,
-            y: bestList[bestIdx].y,
+            x: referenceList[bestIdx].x,
+            y: referenceList[bestIdx].y,
             tx: dx / len,
             ty: dy / len,
         };
-    }, [pointsByDriver]);
+    }, [outlinePoints, pointsByDriver]);
 
     const circuitPaths = useMemo(() => {
         if (!projection) {
@@ -731,40 +1029,26 @@ export function RaceBroadcastView({
             };
         }
 
-        let bestList: TelemetryPoint[] = [];
-        for (const list of Object.values(pointsByDriver)) {
-            if (list.length > bestList.length) {
-                bestList = list;
+        let referenceList = outlinePoints;
+        if (referenceList.length < 10) {
+            for (const list of Object.values(pointsByDriver)) {
+                if (list.length > referenceList.length) {
+                    referenceList = list;
+                }
             }
         }
 
-        let mainLoop = '';
-        if (bestList.length >= 10) {
-            const startIdx = Math.floor(bestList.length * 0.15);
-            const endIdx = Math.min(bestList.length, startIdx + 900);
-            const slice = bestList.slice(startIdx, endIdx);
-            const step = Math.max(1, Math.floor(slice.length / 450));
-            const commands: string[] = [];
-
-            for (let i = 0; i < slice.length; i += step) {
-                const { px, py } = projection.toPixel(slice[i].x, slice[i].y);
-                commands.push(`${commands.length === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
-            }
-            mainLoop = commands.join(' ');
-        }
+        const mainLoop = buildClosedTrackPath(referenceList, projection.toPixel);
 
         const allTrajectories: string[] = [];
         for (const list of Object.values(pointsByDriver)) {
             if (list.length < 20) {
                 continue;
             }
-            const step = Math.max(1, Math.floor(list.length / 500));
-            const commands: string[] = [];
-            for (let i = 0; i < list.length; i += step) {
-                const { px, py } = projection.toPixel(list[i].x, list[i].y);
-                commands.push(`${commands.length === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
+            const d = buildSegmentedTrajectoryPath(list, projection.toPixel);
+            if (d) {
+                allTrajectories.push(d);
             }
-            allTrajectories.push(commands.join(' '));
         }
 
         let startFinish = null;
@@ -801,7 +1085,7 @@ export function RaceBroadcastView({
         }
 
         return { mainLoop, allTrajectories, startFinish };
-    }, [projection, pointsByDriver, startFinishWorld, stageSize]);
+    }, [projection, outlinePoints, pointsByDriver, startFinishWorld, stageSize]);
 
     const livePositions = useMemo<DriverLivePosition[]>(() => {
         if (loadState !== 'ready' || !raceTimeRange) {
@@ -1084,7 +1368,7 @@ export function RaceBroadcastView({
                     <div className="fallback-grid-overlay" />
                     <div className="fallback-content" style={{ maxWidth: '460px', width: '100%' }}>
                         <div className="standby-pulse" />
-                        <h3>Loading full race telemetry...</h3>
+                        <h3>Buffering race stream...</h3>
                         <p className="dim">{loadProgressText}</p>
                         <div
                             style={{
@@ -1107,7 +1391,7 @@ export function RaceBroadcastView({
                             />
                         </div>
                         <span className="mono dim" style={{ marginTop: '0.4rem', display: 'block' }}>
-                            {loadPercent}% — Broadcast unlocks once all driver points are loaded
+                            {loadPercent}% — Playback starts as soon as the first {INITIAL_BUFFER_MINUTES} min are buffered
                         </span>
                     </div>
                 </div>
@@ -1115,7 +1399,7 @@ export function RaceBroadcastView({
                 <div className="fallback-canvas empty-stage" style={{ minHeight: '420px' }}>
                     <div className="fallback-grid-overlay" />
                     <div className="fallback-content">
-                        <h3>{loadState === 'error' ? 'Telemetry load error' : 'No telemetry available'}</h3>
+                        <h3>{loadState === 'error' ? 'Telemetry stream error' : 'No telemetry available'}</h3>
                         <p className="dim">
                             {loadError ??
                                 'Telemetry points for this race are still importing or unavailable'}
@@ -1125,9 +1409,9 @@ export function RaceBroadcastView({
                                 type="button"
                                 className="btn btn-primary"
                                 style={{ marginTop: '0.75rem' }}
-                                onClick={() => void loadAllRaceTelemetry(selectedRace.raceId, raceDateStartMs)}
+                                onClick={() => void startRaceTelemetryStream(selectedRace.raceId, raceDateStartMs)}
                             >
-                                Retry Loading Telemetry
+                                Retry Stream
                             </button>
                         )}
                     </div>
@@ -1156,13 +1440,24 @@ export function RaceBroadcastView({
                         >
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                                 <span className="standby-badge mono">
-                                    {isRaceFinished ? 'FINISHED' : 'FULL RACE REPLAY'}
+                                    {isRaceFinished
+                                        ? 'FINISHED'
+                                        : isBufferingAhead
+                                            ? 'BUFFERING'
+                                            : isStreamComplete
+                                                ? 'FULL REPLAY'
+                                                : 'LIVE STREAM'}
                                 </span>
                                 <span className="strong">{selectedRace.raceName}</span>
                                 <span className="mono dim">#{selectedRace.sessionKey}</span>
                             </div>
 
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                {!isStreamComplete && (
+                                    <span className="mono dim">
+                                        Buffered: {bufferedMinutes}m
+                                    </span>
+                                )}
                                 <span className="mono dim">
                                     {raceTimeRange ? `Start: ${formatUtcClock(raceTimeRange.startMs)}` : ''}
                                 </span>
@@ -1431,7 +1726,7 @@ export function RaceBroadcastView({
                                             type="button"
                                             className="btn btn-primary btn-sm"
                                             onClick={() => {
-                                                if (playbackMs >= raceTimeRange.endMs) {
+                                                if (playbackMs >= raceTimeRange.endMs && isStreamComplete) {
                                                     setPlaybackMs(raceTimeRange.startMs);
                                                     setShowStandingsModal(false);
                                                     setIsPlaying(true);
@@ -1504,7 +1799,9 @@ export function RaceBroadcastView({
                                             {formatDuration(elapsedMs)} / {formatDuration(totalDurationMs)}
                                         </span>
                                         <span className="dim">
-                                            Remaining: -{formatDuration(remainingMs)} ({Math.round(progressPct)}%)
+                                            {isStreamComplete
+                                                ? `Remaining: -${formatDuration(remainingMs)} (${Math.round(progressPct)}%)`
+                                                : `Buffered window: ${formatDuration(totalDurationMs)}`}
                                         </span>
                                     </div>
                                 </div>

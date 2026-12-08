@@ -364,7 +364,7 @@ export function AdminControls({
             }
             setFeedback({
                 type: 'ok',
-                text: `Car image saved in database and attached to driver #${driverNum} (${analysis.team ?? analysis.status})`,
+                text: `Car image saved in database and attached to driver #${driverNum}`,
             });
         } catch (err) {
             setFeedback({

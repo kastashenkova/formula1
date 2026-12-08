@@ -36,6 +36,11 @@ export function AuthScreen({
     });
 
     useEffect(() => {
+        const baseUrl = import.meta.env.VITE_API_URL ?? 'https://formula1-backend-1053881777696.europe-west1.run.app';
+        fetch(`${baseUrl}/actuator/health`).catch(() => {});
+    }, []);
+
+    useEffect(() => {
         if (verification?.email) {
             setLoginEmail(verification.email);
         }
