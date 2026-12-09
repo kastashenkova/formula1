@@ -498,7 +498,7 @@ export function AdminControls({
                                             ? 'Drop car photo here'
                                             : carFile
                                                 ? carFile.name
-                                                : 'Drag & drop or choose car photo (JPEG, PNG, WebP up to 5 MB)'}
+                                                : 'Drag and drop or choose car photo (JPEG, PNG, WebP up to 5 MB)'}
                                     </span>
                                     <span className="mono dim">
                                         {carFile
