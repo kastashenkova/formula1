@@ -12,13 +12,16 @@ public record RaceResponseDto(
         @JsonProperty("race_name")
         String raceName,
         @JsonProperty("race_date")
-        LocalDateTime raceDate
+        LocalDateTime raceDate,
+        @JsonProperty("import_status")
+        String importStatus
 ) {
     public static RaceResponseDto fromEntity(RaceEntity raceEntity) {
         return new RaceResponseDto(
                 raceEntity.getRaceId(),
                 raceEntity.getRaceName(),
-                raceEntity.getRaceDate()
+                raceEntity.getRaceDate(),
+                raceEntity.getImportStatus()
         );
     }
 }
