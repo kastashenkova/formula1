@@ -95,11 +95,11 @@ public class RaceImportJobListener implements JobExecutionListener {
         String subject = importStatus == RaceImportStatus.COMPLETED
                 ? "Race data imported!"
                 : "Race import finished with partial data";
-        String body = importStatus == RaceImportStatus.COMPLETED
-                ? String.format("Data for the race %s %s is ready for streaming! See here: %s",
-                raceEntity.getRaceName(), raceEntity.getRaceDate(), frontendUrl)
-                : String.format("Import for the race %s %s finished with PARTIAL status (some telemetry points failed). Check admin panel: %s",
-                raceEntity.getRaceName(), raceEntity.getRaceDate(), frontendUrl);
+        String template = importStatus == RaceImportStatus.COMPLETED
+                ? "Data for the race %s %s is ready for streaming! See here: %s"
+                : "Import for the race %s %s finished with PARTIAL status (some telemetry points failed). Check admin panel: %s";
+
+        String body = template.formatted(raceEntity.getRaceName(), raceEntity.getRaceDate(), frontendUrl);
 
         try {
             emailSender.sendEmail(requestedBy, subject, body);
