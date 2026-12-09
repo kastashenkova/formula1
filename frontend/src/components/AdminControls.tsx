@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type {
     AttachedDriverCar,
@@ -24,6 +24,9 @@ interface ExtendedCarAnalysis extends CarAnalysisResponse {
     confidence?: number | null;
     summary?: string | null;
 }
+
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_CAR_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 
 function formatRaceDateOnly(value?: string): string {
     if (!value) {
@@ -67,6 +70,7 @@ export function AdminControls({
 
     const [selectedDriverNumber, setSelectedDriverNumber] = useState<string>('');
     const [carFile, setCarFile] = useState<File | null>(null);
+    const [isDragging, setIsDragging] = useState(false);
     const [uploadingCar, setUploadingCar] = useState(false);
     const [lastAnalysis, setLastAnalysis] = useState<ExtendedCarAnalysis | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,6 +216,63 @@ export function AdminControls({
         } finally {
             setDeletingId(null);
         }
+    };
+
+    const handleFileSelected = (file: File | null) => {
+        if (!file) {
+            setCarFile(null);
+            return;
+        }
+        if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+            setFeedback({
+                type: 'err',
+                text: 'Unsupported file format. Please choose JPEG, PNG, or WebP',
+            });
+            return;
+        }
+        if (file.size > MAX_CAR_IMAGE_SIZE_BYTES) {
+            setFeedback({
+                type: 'err',
+                text: 'File size exceeds 5 MB limit',
+            });
+            return;
+        }
+        setFeedback(null);
+        setCarFile(file);
+    };
+
+    const handleDragEnter = (e: DragEvent<HTMLLabelElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragging(true);
+    };
+
+    const handleDragOver = (e: DragEvent<HTMLLabelElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isDragging) {
+            setIsDragging(true);
+        }
+    };
+
+    const handleDragLeave = (e: DragEvent<HTMLLabelElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDragging(false);
+        }
+    };
+
+    const handleDrop = (e: DragEvent<HTMLLabelElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragging(false);
+
+        const droppedFile = e.dataTransfer.files?.[0] ?? null;
+        if (fileInputRef.current) {
+            fileInputRef.current.value = '';
+        }
+        handleFileSelected(droppedFile);
     };
 
     const handleUploadCar = async (e: FormEvent) => {
@@ -411,18 +472,38 @@ export function AdminControls({
                                     </select>
                                 </label>
 
-                                <label className="upload-dropzone">
+                                <label
+                                    className={`upload-dropzone${isDragging ? ' dragging' : ''}`}
+                                    onDragEnter={handleDragEnter}
+                                    onDragOver={handleDragOver}
+                                    onDragLeave={handleDragLeave}
+                                    onDrop={handleDrop}
+                                    style={
+                                        isDragging
+                                            ? {
+                                                borderColor: '#38bdf8',
+                                                backgroundColor: 'rgba(56, 189, 248, 0.08)',
+                                            }
+                                            : undefined
+                                    }
+                                >
                                     <input
                                         ref={fileInputRef}
                                         type="file"
                                         accept="image/jpeg,image/png,image/webp"
-                                        onChange={(e) => setCarFile(e.target.files?.[0] ?? null)}
+                                        onChange={(e) => handleFileSelected(e.target.files?.[0] ?? null)}
                                     />
                                     <span className="strong">
-                                        {carFile ? carFile.name : 'Choose car photo (JPEG, PNG, WebP up to 5 MB)'}
+                                        {isDragging
+                                            ? 'Drop car photo here'
+                                            : carFile
+                                                ? carFile.name
+                                                : 'Drag & drop or choose car photo (JPEG, PNG, WebP up to 5 MB)'}
                                     </span>
                                     <span className="mono dim">
-                                        {carFile ? `${(carFile.size / 1024).toFixed(1)} KB` : 'Click to select file'}
+                                        {carFile
+                                            ? `${(carFile.size / 1024).toFixed(1)} KB`
+                                            : 'Drop image here or click to select file'}
                                     </span>
                                 </label>
 
