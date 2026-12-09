@@ -985,8 +985,9 @@ export function RaceBroadcastView({
         if (!bounds) {
             return null;
         }
-        const padX = Math.max(48, stageSize.width * 0.08);
-        const padY = Math.max(48, stageSize.height * 0.1);
+        const isCompact = stageSize.width < 600;
+        const padX = isCompact ? 24 : Math.max(48, stageSize.width * 0.08);
+        const padY = isCompact ? 28 : Math.max(48, stageSize.height * 0.1);
         const usableW = Math.max(100, stageSize.width - padX * 2);
         const usableH = Math.max(100, stageSize.height - padY * 2);
 
@@ -1358,11 +1359,12 @@ export function RaceBroadcastView({
                     <p className="dim">Select a Grand Prix from the list to start the broadcast</p>
                 </div>
 
-                <div className="race-selector">
+                <div className="race-selector" style={{ maxWidth: '100%' }}>
                     <select
                         value={selectedRace ? selectedRace.raceId : ''}
                         onChange={(e) => onSelectRace(e.target.value)}
                         disabled={loadingRaces}
+                        style={{ width: '100%', maxWidth: '100%' }}
                     >
                         <option value="">
                             {loadingRaces ? 'Loading races list...' : '-- Select race --'}
@@ -1386,7 +1388,7 @@ export function RaceBroadcastView({
                     </div>
                 </div>
             ) : loadState === 'loading' ? (
-                <div className="fallback-canvas empty-stage" style={{ minHeight: '460px' }}>
+                <div className="fallback-canvas empty-stage" style={{ minHeight: 'clamp(280px, 50vh, 460px)' }}>
                     <div className="fallback-grid-overlay" />
                     <div className="fallback-content" style={{ maxWidth: '460px', width: '100%' }}>
                         <div className="standby-pulse" />
@@ -1418,7 +1420,7 @@ export function RaceBroadcastView({
                     </div>
                 </div>
             ) : loadState === 'error' || loadState === 'empty' ? (
-                <div className="fallback-canvas empty-stage" style={{ minHeight: '420px' }}>
+                <div className="fallback-canvas empty-stage" style={{ minHeight: 'clamp(260px, 45vh, 420px)' }}>
                     <div className="fallback-grid-overlay" />
                     <div className="fallback-content">
                         <h3>{loadState === 'error' ? 'Telemetry stream error' : 'No telemetry available'}</h3>
@@ -1454,13 +1456,13 @@ export function RaceBroadcastView({
                                 flexWrap: 'wrap',
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
-                                gap: '0.75rem',
-                                padding: '0.7rem 1rem',
+                                gap: '0.5rem 0.75rem',
+                                padding: '0.65rem 0.85rem',
                                 background: 'rgba(15, 23, 42, 0.9)',
                                 borderBottom: '1px solid rgba(148, 163, 184, 0.18)',
                             }}
                         >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem 0.75rem' }}>
                                 <span className="standby-badge mono">
                                     {isRaceFinished
                                         ? 'FINISHED'
@@ -1473,7 +1475,15 @@ export function RaceBroadcastView({
                                 <span className="strong">{selectedRace.raceName}</span>
                             </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    gap: '0.35rem 0.65rem',
+                                    fontSize: '0.82rem',
+                                }}
+                            >
                                 {!isStreamComplete && (
                                     <span className="mono dim">
                                         Buffered: {bufferedMinutes}m
@@ -1493,7 +1503,7 @@ export function RaceBroadcastView({
                             className="fallback-canvas"
                             style={{
                                 position: 'relative',
-                                height: '540px',
+                                height: 'clamp(280px, 56vw, 540px)',
                                 overflow: 'hidden',
                                 userSelect: 'none',
                                 borderRadius: 0,
@@ -1572,7 +1582,7 @@ export function RaceBroadcastView({
                         {raceTimeRange && (
                             <div
                                 style={{
-                                    padding: '0.75rem 1rem 0.9rem',
+                                    padding: '0.75rem 0.85rem 0.9rem',
                                     background: 'rgba(15, 23, 42, 0.96)',
                                     borderTop: '1px solid rgba(148, 163, 184, 0.2)',
                                     display: 'grid',
@@ -1628,10 +1638,10 @@ export function RaceBroadcastView({
                                         flexWrap: 'wrap',
                                         alignItems: 'center',
                                         justifyContent: 'space-between',
-                                        gap: '0.75rem',
+                                        gap: '0.65rem',
                                     }}
                                 >
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
                                         <button
                                             type="button"
                                             className="btn btn-primary btn-sm"
@@ -1700,9 +1710,10 @@ export function RaceBroadcastView({
                                         className="mono"
                                         style={{
                                             display: 'flex',
+                                            flexWrap: 'wrap',
                                             alignItems: 'center',
-                                            gap: '0.9rem',
-                                            fontSize: '0.85rem',
+                                            gap: '0.35rem 0.85rem',
+                                            fontSize: '0.82rem',
                                         }}
                                     >
                                         <span>
@@ -1753,6 +1764,7 @@ export function RaceBroadcastView({
                                                                 backgroundColor: dotColor,
                                                                 display: 'inline-block',
                                                                 marginRight: '6px',
+                                                                flexShrink: 0,
                                                             }}
                                                         />
                                                     )}
@@ -1784,7 +1796,7 @@ export function RaceBroadcastView({
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        padding: '1rem',
+                        padding: '0.65rem',
                         zIndex: 950,
                     }}
                 >
@@ -1794,7 +1806,7 @@ export function RaceBroadcastView({
                         style={{
                             width: '100%',
                             maxWidth: '680px',
-                            maxHeight: '88vh',
+                            maxHeight: '90dvh',
                             overflowY: 'auto',
                             border: '1px solid rgba(148, 163, 184, 0.35)',
                             boxShadow: '0 24px 60px rgba(0, 0, 0, 0.78)',
@@ -1804,13 +1816,14 @@ export function RaceBroadcastView({
                             style={{
                                 display: 'flex',
                                 justifyContent: 'space-between',
-                                alignItems: 'center',
+                                alignItems: 'flex-start',
+                                gap: '0.75rem',
                                 marginBottom: '1rem',
                                 borderBottom: '1px solid rgba(148, 163, 184, 0.2)',
                                 paddingBottom: '0.75rem',
                             }}
                         >
-                            <div>
+                            <div style={{ minWidth: 0 }}>
                                 <span className="standby-badge mono" style={{ marginBottom: '0.35rem', display: 'inline-block' }}>
                                     FINAL CLASSIFICATION
                                 </span>
@@ -1820,6 +1833,7 @@ export function RaceBroadcastView({
                             <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
+                                style={{ flexShrink: 0 }}
                                 onClick={() => setShowStandingsModal(false)}
                             >
                                 Close
@@ -1846,10 +1860,11 @@ export function RaceBroadcastView({
                                         onClick={() => setSelectedModalDriverNumber(row.driverNumber)}
                                         style={{
                                             display: 'flex',
+                                            flexWrap: 'wrap',
                                             alignItems: 'center',
                                             justifyContent: 'space-between',
-                                            gap: '0.75rem',
-                                            padding: '0.55rem 0.75rem',
+                                            gap: '0.45rem 0.65rem',
+                                            padding: '0.55rem 0.7rem',
                                             borderRadius: '8px',
                                             background:
                                                 row.position === 1
@@ -1863,18 +1878,18 @@ export function RaceBroadcastView({
                                             opacity: row.dnf ? 0.65 : 1,
                                         }}
                                     >
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0, flex: '1 1 auto' }}>
                                             <span
                                                 className="mono"
                                                 style={{
-                                                    width: '28px',
-                                                    height: '28px',
+                                                    width: '26px',
+                                                    height: '26px',
                                                     borderRadius: '6px',
                                                     display: 'inline-flex',
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
                                                     fontWeight: 800,
-                                                    fontSize: '0.85rem',
+                                                    fontSize: '0.82rem',
                                                     background: podiumBg,
                                                     color: podiumColor,
                                                     flexShrink: 0,
@@ -1888,8 +1903,8 @@ export function RaceBroadcastView({
                                                     src={attached.previewUrl}
                                                     alt={row.fullName}
                                                     style={{
-                                                        width: '36px',
-                                                        height: '24px',
+                                                        width: '34px',
+                                                        height: '22px',
                                                         objectFit: 'cover',
                                                         borderRadius: '4px',
                                                         border: '1px solid rgba(148, 163, 184, 0.3)',
@@ -1899,8 +1914,8 @@ export function RaceBroadcastView({
                                             ) : (
                                                 <span
                                                     style={{
-                                                        width: '12px',
-                                                        height: '12px',
+                                                        width: '11px',
+                                                        height: '11px',
                                                         borderRadius: '50%',
                                                         backgroundColor: dotColor,
                                                         flexShrink: 0,
@@ -1927,9 +1942,10 @@ export function RaceBroadcastView({
                                         <span
                                             className="mono"
                                             style={{
-                                                fontSize: '0.82rem',
+                                                fontSize: '0.8rem',
                                                 color: row.position === 1 ? '#facc15' : '#94a3b8',
                                                 flexShrink: 0,
+                                                marginLeft: 'auto',
                                             }}
                                         >
                                             {row.gapLabel}
@@ -1952,7 +1968,7 @@ export function RaceBroadcastView({
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        padding: '1rem',
+                        padding: '0.65rem',
                         zIndex: 1000,
                     }}
                 >
@@ -1962,7 +1978,7 @@ export function RaceBroadcastView({
                         style={{
                             width: '100%',
                             maxWidth: '520px',
-                            maxHeight: '90vh',
+                            maxHeight: '90dvh',
                             overflowY: 'auto',
                             border: '1px solid rgba(148, 163, 184, 0.35)',
                             boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7)',
@@ -1973,12 +1989,13 @@ export function RaceBroadcastView({
                                 display: 'flex',
                                 justifyContent: 'space-between',
                                 alignItems: 'center',
+                                gap: '0.6rem',
                                 marginBottom: '1rem',
                                 borderBottom: '1px solid rgba(148, 163, 184, 0.2)',
                                 paddingBottom: '0.75rem',
                             }}
                         >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
                                 <span
                                     className="mono"
                                     style={{
@@ -1987,11 +2004,19 @@ export function RaceBroadcastView({
                                         background: '#e10600',
                                         color: '#ffffff',
                                         fontWeight: 700,
+                                        flexShrink: 0,
                                     }}
                                 >
                                     #{selectedModalDriverNumber}
                                 </span>
-                                <h3 style={{ margin: 0 }}>
+                                <h3
+                                    style={{
+                                        margin: 0,
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                    }}
+                                >
                                     {modalDriver?.fullName ?? `Driver #${selectedModalDriverNumber}`}
                                 </h3>
                             </div>
@@ -1999,6 +2024,7 @@ export function RaceBroadcastView({
                             <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
+                                style={{ flexShrink: 0 }}
                                 onClick={() => setSelectedModalDriverNumber(null)}
                             >
                                 Close

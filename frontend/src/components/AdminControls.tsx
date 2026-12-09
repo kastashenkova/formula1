@@ -384,18 +384,19 @@ export function AdminControls({
                                     const pending = status === 'PENDING';
                                     return (
                                         <li key={race.raceId || idx} className="compact-list-item">
-                                            <div>
+                                            <div style={{ minWidth: 0 }}>
                                                 <span className="strong">{race.raceName}</span>{' '}
                                                 <span className="mono dim">
                                                     ({formatRaceDateOnly(race.raceDate)})
                                                 </span>
                                                 {status !== 'COMPLETED' && (
-                                                    <span className="pill pill-wait"> {status}</span>
+                                                    <span className="pill pill-wait">{status}</span>
                                                 )}
                                             </div>
                                             <button
                                                 type="button"
                                                 className="btn btn-danger btn-sm"
+                                                style={{ flexShrink: 0 }}
                                                 disabled={pending || deletingId === race.raceId || !race.raceId}
                                                 title={
                                                     pending
@@ -423,6 +424,7 @@ export function AdminControls({
                                 <select
                                     value={selectedRaceId}
                                     onChange={(e) => onSelectRace(e.target.value)}
+                                    style={{ width: '100%', maxWidth: '100%' }}
                                 >
                                     <option value="">-- Select race --</option>
                                     {races.map((race) => {
@@ -459,6 +461,7 @@ export function AdminControls({
                                         required
                                         value={selectedDriverNumber}
                                         onChange={(e) => setSelectedDriverNumber(e.target.value)}
+                                        style={{ width: '100%', maxWidth: '100%' }}
                                     >
                                         <option value="">-- Select driver --</option>
                                         {drivers.map((driver) => (
@@ -493,7 +496,7 @@ export function AdminControls({
                                         accept="image/jpeg,image/png,image/webp"
                                         onChange={(e) => handleFileSelected(e.target.files?.[0] ?? null)}
                                     />
-                                    <span className="strong">
+                                    <span className="strong" style={{ wordBreak: 'break-word' }}>
                                         {isDragging
                                             ? 'Drop car photo here'
                                             : carFile

@@ -325,30 +325,75 @@ export function App() {
     }
 
     return (
-        <div className="app-shell">
+        <div className="app-shell" style={{ minHeight: '100dvh', overflowX: 'hidden' }}>
             <header className="pitwall-header">
                 <div className="racing-stripe" />
-                <div className="header-inner">
-                    <div className="brand">
+                <div
+                    className="header-inner"
+                    style={{
+                        flexWrap: 'wrap',
+                        gap: '0.65rem',
+                    }}
+                >
+                    <div className="brand" style={{ minWidth: 0 }}>
                         <span className="brand-mark">F1</span>
-                        <div>
-                            <h1>HISTORICAL TELEMETRY</h1>
+                        <div style={{ minWidth: 0 }}>
+                            <h1
+                                style={{
+                                    fontSize: 'clamp(0.95rem, 4vw, 1.25rem)',
+                                    margin: 0,
+                                    lineHeight: 1.2,
+                                }}
+                            >
+                                HISTORICAL TELEMETRY
+                            </h1>
                         </div>
                     </div>
 
-                    <div className="header-status">
-                        <span className="mono dim">{decoded?.sub ?? 'User'}</span>
+                    <div
+                        className="header-status"
+                        style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                            minWidth: 0,
+                            maxWidth: '100%',
+                        }}
+                    >
+                        <span
+                            className="mono dim"
+                            style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                maxWidth: 'min(220px, 55vw)',
+                            }}
+                        >
+                            {decoded?.sub ?? 'User'}
+                        </span>
                         <span className={`role-badge ${isAdmin ? 'admin' : 'user'}`}>
                             {isAdmin ? 'ADMIN' : 'USER'}
                         </span>
-                        <button type="button" className="btn btn-secondary btn-sm" onClick={handleLogout}>
+                        <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ flexShrink: 0 }}
+                            onClick={handleLogout}
+                        >
                             Log out
                         </button>
                     </div>
                 </div>
             </header>
 
-            <main className="pitwall-main">
+            <main
+                className="pitwall-main"
+                style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                }}
+            >
                 {isAdmin && (
                     <AdminControls
                         races={races}
