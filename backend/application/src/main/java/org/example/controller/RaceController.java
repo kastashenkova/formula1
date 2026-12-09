@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import java.net.URI;
 import java.security.Principal;
 import java.util.UUID;
@@ -51,8 +52,9 @@ public class RaceController {
             @ApiResponse(responseCode = "200", description = "Race already exists, its id is returned"),
             @ApiResponse(responseCode = "400", description = "Invalid data request", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "404", description = "Race is not found in OpenF1", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "409", description = "Race already exists", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
-    public ResponseEntity<RaceImportResponseDto> create(@RequestBody RaceRequestDto requestDto, Principal principal) {
+    public ResponseEntity<RaceImportResponseDto> create(@RequestBody @Valid RaceRequestDto requestDto, Principal principal) {
         var created = raceService.addRace(requestDto, principal.getName());
 
         if (created.alreadyExists()) {
@@ -103,7 +105,8 @@ public class RaceController {
     @PreAuthorize("hasRole('ADMIN')")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "Race deleted successfully"),
-            @ApiResponse(responseCode = "404", description = "Race not found", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
+            @ApiResponse(responseCode = "404", description = "Race not found", content = @Content(schema = @Schema(implementation = ProblemDetail.class))),
+            @ApiResponse(responseCode = "409", description = "Race import is still in progress", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
     public ResponseEntity<Void> deleteRace(@PathVariable UUID id) {
         raceService.deleteRace(id);

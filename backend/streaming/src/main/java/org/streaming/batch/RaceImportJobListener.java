@@ -1,5 +1,6 @@
 package org.streaming.batch;
 
+import formula1.notification.service.EmailSender;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -12,6 +13,7 @@ import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.job.JobExecution;
 import org.springframework.batch.core.job.parameters.JobParameters;
 import org.springframework.batch.core.listener.JobExecutionListener;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -33,17 +35,23 @@ public class RaceImportJobListener implements JobExecutionListener {
     private final RaceDataCleaner raceDataCleaner;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
+    private final EmailSender emailSender;
+
+    @Value("${app.frontend.url}")
+    private String frontendUrl;
 
     public RaceImportJobListener(RaceRepository raceRepository,
                                  TelemetryDeadLetterRepository deadLetterRepository,
                                  RaceDataCleaner raceDataCleaner,
                                  ApplicationEventPublisher eventPublisher,
-                                 TransactionTemplate transactionTemplate) {
+                                 TransactionTemplate transactionTemplate,
+                                 EmailSender emailSender) {
         this.raceRepository = raceRepository;
         this.deadLetterRepository = deadLetterRepository;
         this.raceDataCleaner = raceDataCleaner;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
+        this.emailSender = emailSender;
     }
 
     @Override
@@ -68,6 +76,7 @@ public class RaceImportJobListener implements JobExecutionListener {
                     raceRepository.updateImportStatus(raceId, importStatus.name()));
             log.info("Import of race {} completed with status {}", raceId, importStatus);
             publish(RaceImportedEvent.success(raceId, raceEntity.getRaceName(), raceEntity.getRaceDate(), requestedBy));
+            notifyAdmin(requestedBy, raceEntity, importStatus);
             return;
         }
 
@@ -75,6 +84,28 @@ public class RaceImportJobListener implements JobExecutionListener {
         log.warn("Import of race {} finished with status {}, removing it: {}", raceId, jobExecution.getStatus(), error);
         raceDataCleaner.deleteRace(raceId);
         publish(RaceImportedEvent.failed(raceId, raceEntity.getRaceName(), raceEntity.getRaceDate(), requestedBy, error));
+    }
+
+    private void notifyAdmin(String requestedBy, RaceEntity raceEntity, RaceImportStatus importStatus) {
+        if (requestedBy == null || requestedBy.isBlank()) {
+            log.warn("Skipping email notification for race {}: requestedBy is empty", raceEntity.getRaceId());
+            return;
+        }
+
+        String subject = importStatus == RaceImportStatus.COMPLETED
+                ? "Race data imported!"
+                : "Race import finished with partial data";
+        String body = importStatus == RaceImportStatus.COMPLETED
+                ? String.format("Data for the race %s %s is ready for streaming! See here: %s",
+                raceEntity.getRaceName(), raceEntity.getRaceDate(), frontendUrl)
+                : String.format("Import for the race %s %s finished with PARTIAL status (some telemetry points failed). Check admin panel: %s",
+                raceEntity.getRaceName(), raceEntity.getRaceDate(), frontendUrl);
+
+        try {
+            emailSender.sendEmail(requestedBy, subject, body);
+        } catch (RuntimeException e) {
+            log.error("Failed to send import notification email to {} for race {}", requestedBy, raceEntity.getRaceId(), e);
+        }
     }
 
     private static void logSummary(JobExecution jobExecution, UUID raceId) {

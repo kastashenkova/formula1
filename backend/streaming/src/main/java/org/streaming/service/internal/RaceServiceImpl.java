@@ -117,8 +117,9 @@ public class RaceServiceImpl implements RaceService {
         RaceEntity raceEntity = raceRepository.findById(id).orElseThrow(() ->
                 new EntityNotFoundException(String.format(RACE_NOT_FOUND_MSG, id)));
 
-        if (!RaceImportStatus.COMPLETED.name().equals(raceEntity.getImportStatus())) {
-            throw new InvalidRaceImportDataStatusException(String.format(RACE_NOT_FOUND_MSG, id));
+        if (RaceImportStatus.PENDING.name().equals(raceEntity.getImportStatus())) {
+            throw new InvalidRaceImportDataStatusException(
+                    String.format("Race with id %s cannot be deleted while import is PENDING", id));
         }
 
         raceDataCleaner.deleteRace(id);
