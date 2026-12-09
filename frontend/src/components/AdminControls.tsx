@@ -207,11 +207,11 @@ export function AdminControls({
                 onSelectRace?.('');
             }
             await onRacesChanged(undefined, true);
-            setFeedback({ type: 'ok', text: `Race "${race.raceName}" deleted.` });
+            setFeedback({ type: 'ok', text: `Race "${race.raceName}" deleted` });
         } catch (err) {
             setFeedback({
                 type: 'err',
-                text: err instanceof ApiError ? err.message : 'Failed to delete race.',
+                text: err instanceof ApiError ? err.message : 'Failed to delete race',
             });
         } finally {
             setDeletingId(null);
@@ -226,7 +226,7 @@ export function AdminControls({
         if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
             setFeedback({
                 type: 'err',
-                text: 'Unsupported file format. Please choose JPEG, PNG, or WebP',
+                text: 'Unsupported file format. Please, choose JPEG, PNG, or WebP',
             });
             return;
         }
