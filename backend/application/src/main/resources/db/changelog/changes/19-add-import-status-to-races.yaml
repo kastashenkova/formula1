@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 19-add-import-status-to-races
+      author: formula1_team
+      changes:
+        - addColumn:
+            tableName: races
+            columns:
+              - column:
+                  name: import_status
+                  type: varchar(20)
+                  defaultValue: COMPLETED
+                  constraints:
+                    nullable: false
+        - createIndex:
+            tableName: races
+            indexName: idx_races_import_status
+            columns:
+              - column:
+                  name: import_status

@@ -35,3 +35,5 @@ databaseChangeLog:
       file: db/changelog/changes/17-create-telemetry-dead-letters-table.yaml
   - include:
       file: db/changelog/changes/18-add-car-image-storage.yaml
+  - include:
+      file: db/changelog/changes/19-add-import-status-to-races.yaml

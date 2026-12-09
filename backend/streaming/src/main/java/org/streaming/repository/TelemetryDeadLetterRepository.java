@@ -16,6 +16,8 @@ public interface TelemetryDeadLetterRepository extends JpaRepository<TelemetryDe
 
     long countByDriverRaceRaceId(UUID raceId);
 
+    boolean existsByDriverRaceRaceIdAndStatusNot(UUID raceId, String status);
+
     List<TelemetryDeadLetterEntity> findByStatusAndNextRetryAtLessThanEqualOrderByNextRetryAt(
             String status, LocalDateTime now, Limit limit);
 

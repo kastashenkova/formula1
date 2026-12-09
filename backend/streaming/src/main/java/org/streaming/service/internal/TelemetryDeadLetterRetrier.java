@@ -2,6 +2,7 @@ package org.streaming.service.internal;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -13,8 +14,10 @@ import org.streaming.clients.RaceHTTPClient;
 import org.streaming.config.AppTime;
 import org.streaming.entity.TelemetryDeadLetterEntity;
 import org.streaming.enums.DeadLetterStatus;
+import org.streaming.enums.RaceImportStatus;
 import org.streaming.exception.ExternalHTTPError;
 import org.streaming.exception.RaceNotFound;
+import org.streaming.repository.RaceRepository;
 import org.streaming.repository.TelemetryDeadLetterRepository;
 import org.streaming.scheduler.OpenF1HealthCheckScheduler;
 
@@ -23,6 +26,7 @@ public class TelemetryDeadLetterRetrier {
     private static final Logger log = LoggerFactory.getLogger(TelemetryDeadLetterRetrier.class);
 
     private final TelemetryDeadLetterRepository deadLetterRepository;
+    private final RaceRepository raceRepository;
     private final RaceHTTPClient raceHTTPClient;
     private final TransactionTemplate transactionTemplate;
     private final ObjectProvider<OpenF1HealthCheckScheduler> openF1Health;
@@ -32,6 +36,7 @@ public class TelemetryDeadLetterRetrier {
     private final long requestDelayMs;
 
     public TelemetryDeadLetterRetrier(TelemetryDeadLetterRepository deadLetterRepository,
+                                      RaceRepository raceRepository,
                                       RaceHTTPClient raceHTTPClient,
                                       TransactionTemplate transactionTemplate,
                                       ObjectProvider<OpenF1HealthCheckScheduler> openF1Health,
@@ -40,6 +45,7 @@ public class TelemetryDeadLetterRetrier {
                                       @Value("${app.dlt.backoff:5m}") Duration backoff,
                                       @Value("${openf1.request-delay-ms:400}") long requestDelayMs) {
         this.deadLetterRepository = deadLetterRepository;
+        this.raceRepository = raceRepository;
         this.raceHTTPClient = raceHTTPClient;
         this.transactionTemplate = transactionTemplate;
         this.openF1Health = openF1Health;
@@ -83,7 +89,7 @@ public class TelemetryDeadLetterRetrier {
             var locations = raceHTTPClient.fetchLocations(driver.getRace().getSessionKey(), driver.getDriverNumber());
             locations.forEach(location -> driver.addTelemetryPoint(location.toEntity()));
             deadLetter.markResolved(now);
-            deadLetter.setLastError(null);
+            completeRaceIfResolved(driver.getRace().getRaceId());
             log.info("Telemetry dead letter {} resolved with {} points for driver {} on attempt {}",
                     deadLetter.getId(), locations.size(), driver.getDriverNumber(), deadLetter.getAttempts());
         } catch (RaceNotFound e) {
@@ -94,6 +100,13 @@ public class TelemetryDeadLetterRetrier {
         }
 
         return DeadLetterStatus.RESOLVED.name().equals(deadLetter.getStatus());
+    }
+
+    private void completeRaceIfResolved(UUID raceId) {
+        if (!deadLetterRepository.existsByDriverRaceRaceIdAndStatusNot(raceId, DeadLetterStatus.RESOLVED.name())) {
+            raceRepository.updateImportStatus(raceId, RaceImportStatus.COMPLETED.name());
+            log.info("All telemetry dead letters of race {} resolved, import completed", raceId);
+        }
     }
 
     private void fail(TelemetryDeadLetterEntity deadLetter, ExternalHTTPError error, LocalDateTime now) {

@@ -1,8 +1,9 @@
 package org.streaming.batch;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -16,8 +17,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.streaming.dto.RaceImportedEvent;
 import org.streaming.entity.RaceEntity;
+import org.streaming.enums.RaceImportStatus;
 import org.streaming.exception.DomainException;
 import org.streaming.repository.RaceRepository;
+import org.streaming.repository.TelemetryDeadLetterRepository;
 import org.streaming.service.internal.RaceDataCleaner;
 
 @Component
@@ -26,15 +29,18 @@ public class RaceImportJobListener implements JobExecutionListener {
     private static final String FETCH_DRIVERS_STEP = "fetchDriversStep";
     private static final String DRIVER_TELEMETRY_STEP_PREFIX = "importDriverTelemetryStep:";
     private final RaceRepository raceRepository;
+    private final TelemetryDeadLetterRepository deadLetterRepository;
     private final RaceDataCleaner raceDataCleaner;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
 
     public RaceImportJobListener(RaceRepository raceRepository,
+                                 TelemetryDeadLetterRepository deadLetterRepository,
                                  RaceDataCleaner raceDataCleaner,
                                  ApplicationEventPublisher eventPublisher,
                                  TransactionTemplate transactionTemplate) {
         this.raceRepository = raceRepository;
+        this.deadLetterRepository = deadLetterRepository;
         this.raceDataCleaner = raceDataCleaner;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
@@ -43,7 +49,7 @@ public class RaceImportJobListener implements JobExecutionListener {
     @Override
     public void afterJob(JobExecution jobExecution) {
         JobParameters parameters = jobExecution.getJobParameters();
-        UUID raceId = UUID.fromString(parameters.getString(RaceImportJobConfig.RACE_ID));
+        UUID raceId = UUID.fromString(Objects.requireNonNull(parameters.getString(RaceImportJobConfig.RACE_ID)));
         String requestedBy = parameters.getString(RaceImportJobConfig.REQUESTED_BY);
         logSummary(jobExecution, raceId);
 
@@ -55,7 +61,12 @@ public class RaceImportJobListener implements JobExecutionListener {
 
         RaceEntity raceEntity = race.get();
         if (jobExecution.getStatus() == BatchStatus.COMPLETED) {
-            log.info("Import of race {} completed", raceId);
+            var importStatus = deadLetterRepository.countByDriverRaceRaceId(raceId) > 0
+                    ? RaceImportStatus.PARTIAL
+                    : RaceImportStatus.COMPLETED;
+            transactionTemplate.executeWithoutResult(status ->
+                    raceRepository.updateImportStatus(raceId, importStatus.name()));
+            log.info("Import of race {} completed with status {}", raceId, importStatus);
             publish(RaceImportedEvent.success(raceId, raceEntity.getRaceName(), raceEntity.getRaceDate(), requestedBy));
             return;
         }
@@ -85,9 +96,9 @@ public class RaceImportJobListener implements JobExecutionListener {
         }
 
         var startTime = jobExecution.getStartTime();
-        ZoneId kyivZone = ZoneId.of("Europe/Kyiv");
-        ZonedDateTime timeNow = ZonedDateTime.now(kyivZone);
-        var duration = startTime == null ? Duration.ZERO : Duration.between(startTime.atZone(kyivZone), timeNow);
+        var duration = startTime == null
+                ? Duration.ZERO
+                : Duration.between(startTime.atZone(ZoneId.systemDefault()).toInstant(), Instant.now());
 
         log.info("Race import job {} for race {} finished with status {} in {} s: drivers={}, imported={}, skipped={}, telemetry points={}",
                 jobExecution.getId(), raceId, jobExecution.getStatus(), duration.toSeconds(),

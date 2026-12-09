@@ -20,12 +20,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 import org.streaming.dto.DriverResponseDto;
 import org.streaming.dto.RaceImportResponseDto;
 import org.streaming.dto.RaceRequestDto;
 import org.streaming.dto.RaceResponseDto;
+import org.streaming.enums.RaceImportStatus;
 import org.streaming.service.RaceService;
 
 @RestController
@@ -81,14 +83,16 @@ public class RaceController {
 
     @GetMapping
     @Operation(summary = "Get races",
-            description = "Get all existing races")
+            description = "Get all existing races, optionally filtered by import status")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Races list"),
-            @ApiResponse(responseCode = "400", description = "Invalid sort property",
+            @ApiResponse(responseCode = "400", description = "Invalid sort property or import status",
                     content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     })
-    public ResponseEntity<Page<RaceResponseDto>> getRaces(Pageable pageable) {
-        Page<RaceResponseDto> races = raceService.getRaces(pageable);
+    public ResponseEntity<Page<RaceResponseDto>> getRaces(
+            @RequestParam(name = "import_status", required = false) RaceImportStatus importStatus,
+            Pageable pageable) {
+        Page<RaceResponseDto> races = raceService.getRaces(importStatus, pageable);
 
         return ResponseEntity.ok(races);
     }

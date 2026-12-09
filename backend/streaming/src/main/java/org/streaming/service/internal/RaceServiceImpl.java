@@ -23,7 +23,9 @@ import org.streaming.dto.RaceImportResponseDto;
 import org.streaming.dto.RaceRequestDto;
 import org.streaming.dto.RaceResponseDto;
 import org.streaming.entity.RaceEntity;
+import org.streaming.enums.RaceImportStatus;
 import org.streaming.exception.DuplicateRaceException;
+import org.streaming.exception.InvalidRaceImportDataStatusException;
 import org.streaming.exception.RaceNotFound;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.RaceRepository;
@@ -67,9 +69,11 @@ public class RaceServiceImpl implements RaceService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<RaceResponseDto> getRaces(Pageable pageable) {
-        return raceRepository.findAllWithDetails(pageable)
-                .map(RaceResponseDto::fromEntity);
+    public Page<RaceResponseDto> getRaces(RaceImportStatus importStatus, Pageable pageable) {
+        var races = importStatus == null
+                ? raceRepository.findAllWithDetails(pageable)
+                : raceRepository.findByImportStatus(importStatus.name(), pageable);
+        return races.map(RaceResponseDto::fromEntity);
     }
 
     @Override
@@ -111,9 +115,8 @@ public class RaceServiceImpl implements RaceService {
     @Override
     @AuditAction(action = "RACE_DELETE")
     public void deleteRace(UUID id) {
-        if (!raceRepository.existsById(id)) {
-            throw new EntityNotFoundException("Race with id: " + id + " not found");
-        }
+        RaceEntity race = raceRepository.findById(id)
+                .orElseThrow(() -> new EntityNotFoundException("Race with id: " + id + " not found"));
 
         raceDataCleaner.deleteRace(id);
     }

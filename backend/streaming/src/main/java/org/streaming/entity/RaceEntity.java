@@ -13,7 +13,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import lombok.Getter;
+import lombok.Setter;
+import org.streaming.enums.RaceImportStatus;
 
+@Getter
+@Setter
 @Entity
 @Table(name = "races")
 public class RaceEntity {
@@ -30,6 +35,9 @@ public class RaceEntity {
     @Column(unique = true)
     private Integer sessionKey;
 
+    @Column(nullable = false, length = 20)
+    private String importStatus = RaceImportStatus.PENDING.name();
+
     @OneToMany(mappedBy = "race", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<DriverEntity> drivers = new ArrayList<>();
 
@@ -40,42 +48,6 @@ public class RaceEntity {
         this.raceName = raceName;
         this.raceDate = raceDate;
         this.sessionKey = sessionKey;
-    }
-
-    public UUID getRaceId() {
-        return raceId;
-    }
-
-    public void setRaceId(UUID raceId) {
-        this.raceId = raceId;
-    }
-
-    public String getRaceName() {
-        return raceName;
-    }
-
-    public void setRaceName(String raceName) {
-        this.raceName = raceName;
-    }
-
-    public LocalDateTime getRaceDate() {
-        return raceDate;
-    }
-
-    public void setRaceDate(LocalDateTime raceDate) {
-        this.raceDate = raceDate;
-    }
-
-    public Integer getSessionKey() {
-        return sessionKey;
-    }
-
-    public List<DriverEntity> getDrivers() {
-        return drivers;
-    }
-
-    public void setDrivers(List<DriverEntity> drivers) {
-        this.drivers = drivers;
     }
 
     @Override

@@ -25,6 +25,12 @@ public interface RaceRepository extends JpaRepository<RaceEntity, UUID> {
             """)
     Page<RaceEntity> findAllWithDetails(Pageable pageable);
 
+    Page<RaceEntity> findByImportStatus(String importStatus, Pageable pageable);
+
+    @Modifying
+    @Query("UPDATE RaceEntity r SET r.importStatus = :status WHERE r.raceId = :raceId")
+    void updateImportStatus(@Param("raceId") UUID raceId, @Param("status") String status);
+
     Optional<RaceEntity> findBySessionKey(Integer sessionKey);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
