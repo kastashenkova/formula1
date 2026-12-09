@@ -34,15 +34,13 @@ import org.streaming.service.RaceService;
 @Transactional
 @Validated
 public class RaceServiceImpl implements RaceService {
+    private static final String RACE_NOT_FOUND_MSG = "Race with id %s not found";
     private static final Logger log = LoggerFactory.getLogger(RaceServiceImpl.class);
+
     private final RaceRepository raceRepository;
-
     private final DriverRepository driverRepository;
-
     private final RaceHTTPClient raceHTTPClient;
-
     private final RaceImportJobRunner raceImportJobRunner;
-
     private final RaceDataCleaner raceDataCleaner;
 
     public RaceServiceImpl(RaceRepository raceRepository,
@@ -61,7 +59,8 @@ public class RaceServiceImpl implements RaceService {
     @Transactional(readOnly = true)
     public RaceResponseDto getRace(UUID raceId) {
         RaceEntity raceEntity = raceRepository.findByIdWithDetails(raceId)
-                .orElseThrow(() -> new EntityNotFoundException("Race with id: " + raceId + " not found"));
+                .orElseThrow(() -> new EntityNotFoundException(
+                        String.format(RACE_NOT_FOUND_MSG, raceId)));
 
         return RaceResponseDto.fromEntity(raceEntity);
     }
@@ -114,8 +113,9 @@ public class RaceServiceImpl implements RaceService {
     @Override
     @AuditAction(action = "RACE_DELETE")
     public void deleteRace(UUID id) {
-        RaceEntity race = raceRepository.findById(id)
-                .orElseThrow(() -> new EntityNotFoundException("Race with id: " + id + " not found"));
+        if (!raceRepository.existsById(id)) {
+            throw new EntityNotFoundException(String.format(RACE_NOT_FOUND_MSG, id));
+        }
 
         raceDataCleaner.deleteRace(id);
     }
@@ -124,7 +124,8 @@ public class RaceServiceImpl implements RaceService {
     @Transactional(readOnly = true)
     public Page<DriverResponseDto> getDrivers(UUID raceId, Pageable pageable) {
         RaceEntity raceEntity = raceRepository.findById(raceId)
-                .orElseThrow(() -> new EntityNotFoundException("Race with id: " + raceId + " not found"));
+                .orElseThrow(() -> new EntityNotFoundException(
+                        String.format(RACE_NOT_FOUND_MSG, raceId)));
 
         return driverRepository.findByRaceOrderByFullName(raceEntity, pageable)
                 .map(DriverResponseDto::fromEntity);
