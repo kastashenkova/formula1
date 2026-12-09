@@ -369,7 +369,6 @@ export function AdminControls({
                                         return (
                                             <option key={race.raceId} value={race.raceId} disabled={!completed}>
                                                 {race.raceName} ({formatRaceDateOnly(race.raceDate)})
-                                                {!completed ? ` — ${race.importStatus}` : ''}
                                             </option>
                                         );
                                     })}
