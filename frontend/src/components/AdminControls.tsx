@@ -383,8 +383,8 @@ export function AdminControls({
                         ) : selectedRaceObj && !isRaceCompleted(selectedRaceObj) ? (
                             <p className="dim">
                                 {isRacePending(selectedRaceObj)
-                                    ? 'Race is still importing (PENDING)...'
-                                    : 'Race import is PARTIAL; car attachment is available only for COMPLETED races.'}
+                                    ? 'Race is still importing...'
+                                    : 'Race import is partial, car attachment is available only for completed races'}
                             </p>
                         ) : drivers.length === 0 ? (
                             <p className="dim">
