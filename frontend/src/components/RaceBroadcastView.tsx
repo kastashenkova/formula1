@@ -74,13 +74,24 @@ const DRIVER_COLORS = [
     '#e879f9', '#60a5fa', '#fb923c', '#2dd4bf', '#facc15',
 ];
 
-const CHUNK_SECONDS = 60;
-const INITIAL_BUFFER_MINUTES = 3;
+const WINDOW_SECONDS = 10;
+const WINDOW_MS = WINDOW_SECONDS * 1000;
+const WINDOWS_PER_MINUTE = 60 / WINDOW_SECONDS;
+const POLL_INTERVAL_MS = WINDOW_MS;
+const WARMUP_INTERVAL_MS = 250;
+const SPEED_CHECK_MS = 100;
+const RETRY_DELAY_MS = 2000;
+const MAX_FAILS_BEFORE_ERROR = 5;
+const MIN_START_WINDOWS = 2;
+const LOCK_BLOCK_WINDOWS = 3 * WINDOWS_PER_MINUTE;
+const OUTLINE_SAMPLE_SECONDS = 60;
 const OUTLINE_SAMPLE_MINUTES = [12, 13, 14, 15];
-const LOOKAHEAD_MINUTES = 6;
-const PARALLEL_BATCH_SIZE = 3;
-const MAX_RACE_MINUTES = 180;
-const EMPTY_CHUNKS_TO_FINISH = 5;
+const MAX_WINDOWS = 180 * WINDOWS_PER_MINUTE;
+const EMPTY_WINDOWS_TO_FINISH = 5 * WINDOWS_PER_MINUTE;
+const NO_DATA_WINDOWS_LIMIT = 30 * WINDOWS_PER_MINUTE;
+const RESTORE_BATCH_SIZE = 6;
+const SESSION_KEY = 'raceBroadcastSession';
+const SESSION_SAVE_MS = 1000;
 const MAX_INTERPOLATION_GAP_MS = 6000;
 const MAX_SPEED_UNITS_PER_SEC = 1800;
 const MIN_LAP_DURATION_MS = 45_000;
@@ -502,6 +513,79 @@ function buildTrackPath(
     return commands.join(' ');
 }
 
+type RawTelemetry = Awaited<ReturnType<typeof api.getTelemetryPoints>>;
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function addToBuckets(
+    buckets: Record<number, TelemetryPoint[]>,
+    chunk: RawTelemetry,
+    touched?: Set<number>
+): void {
+    for (const item of chunk) {
+        if (!isValidCoordinate(item.x, item.y)) {
+            continue;
+        }
+        const timeMs = parseUtcLocalDateTime(item.timestamp);
+        if (!Number.isFinite(timeMs)) {
+            continue;
+        }
+        (buckets[item.driverNumber] ??= []).push({
+            driverNumber: item.driverNumber,
+            x: item.x,
+            y: item.y,
+            timestamp: item.timestamp,
+            timeMs,
+        });
+        touched?.add(item.driverNumber);
+    }
+}
+
+interface RaceSession {
+    raceId: string;
+    playbackMs: number;
+    speed: number;
+    isPlaying: boolean;
+    loadedWindows: number;
+}
+
+let isSessionLocked = false;
+
+function readRaceSession(): RaceSession | null {
+    try {
+        const raw = window.localStorage.getItem(SESSION_KEY);
+        return raw ? (JSON.parse(raw) as RaceSession) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeRaceSession(session: RaceSession): void {
+    if (isSessionLocked) {
+        return;
+    }
+    try {
+        window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    } catch {
+        return;
+    }
+}
+
+function removeRaceSession(): void {
+    try {
+        window.localStorage.removeItem(SESSION_KEY);
+    } catch {
+        return;
+    }
+}
+
+export function clearRaceStreamSession(): void {
+    isSessionLocked = true;
+    removeRaceSession();
+}
+
 export function RaceBroadcastView({
                                       races,
                                       selectedRaceId,
@@ -521,10 +605,8 @@ export function RaceBroadcastView({
 
     const [loadState, setLoadState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
     const [loadProgressText, setLoadProgressText] = useState('');
-    const [loadPercent, setLoadPercent] = useState(0);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [isStreamComplete, setIsStreamComplete] = useState(false);
-    const [bufferedMinutes, setBufferedMinutes] = useState(0);
 
     const [pointsByDriver, setPointsByDriver] = useState<Record<number, TelemetryPoint[]>>({});
     const [outlinePoints, setOutlinePoints] = useState<TelemetryPoint[]>([]);
@@ -534,7 +616,6 @@ export function RaceBroadcastView({
     const [isPlaying, setIsPlaying] = useState(false);
     const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
     const [playbackMs, setPlaybackMs] = useState<number>(0);
-    const [isScrubbing, setIsScrubbing] = useState(false);
 
     const [selectedModalDriverNumber, setSelectedModalDriverNumber] = useState<number | null>(null);
     const [showStandingsModal, setShowStandingsModal] = useState(false);
@@ -542,9 +623,44 @@ export function RaceBroadcastView({
 
     const stageRef = useRef<HTMLDivElement | null>(null);
     const streamControllerRef = useRef<{ raceId: string; cancelled: boolean }>({ raceId: '', cancelled: true });
-    const playbackMsRef = useRef<number>(0);
-    playbackMsRef.current = playbackMs;
-    const wasPlayingBeforeScrubRef = useRef(false);
+    const playbackSpeedRef = useRef(1);
+    playbackSpeedRef.current = playbackSpeed;
+    const [streamRaceId, setStreamRaceId] = useState('');
+    const [initialSession] = useState(readRaceSession);
+    const hasRestoredRaceRef = useRef(false);
+    const loadedWindowsRef = useRef(0);
+    const sessionRef = useRef<Omit<RaceSession, 'loadedWindows'> | null>(null);
+    sessionRef.current =
+        loadState === 'ready' && streamRaceId !== '' && streamRaceId === readySelectedRaceId
+            ? { raceId: streamRaceId, playbackMs, speed: playbackSpeed, isPlaying }
+            : null;
+
+    useEffect(() => {
+        isSessionLocked = false;
+        const save = () => {
+            if (sessionRef.current) {
+                writeRaceSession({ ...sessionRef.current, loadedWindows: loadedWindowsRef.current });
+            }
+        };
+        const timerId = window.setInterval(save, SESSION_SAVE_MS);
+        window.addEventListener('pagehide', save);
+        return () => {
+            save();
+            window.clearInterval(timerId);
+            window.removeEventListener('pagehide', save);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (hasRestoredRaceRef.current || visibleRaces.length === 0) {
+            return;
+        }
+        hasRestoredRaceRef.current = true;
+        const savedRaceId = initialSession?.raceId;
+        if (savedRaceId && savedRaceId !== selectedRaceId && visibleRaces.some((r) => r.raceId === savedRaceId)) {
+            onSelectRace(savedRaceId);
+        }
+    }, [visibleRaces, selectedRaceId, onSelectRace, initialSession]);
 
     useEffect(() => {
         const element = stageRef.current;
@@ -576,12 +692,19 @@ export function RaceBroadcastView({
         const controller = { raceId, cancelled: false };
         streamControllerRef.current = controller;
 
+        const savedSession = readRaceSession();
+        const resume = savedSession?.raceId === raceId ? savedSession : null;
+        const resumeWindows = resume ? Math.min(resume.loadedWindows, MAX_WINDOWS) : 0;
+        loadedWindowsRef.current = 0;
+        setStreamRaceId(raceId);
+        if (resume) {
+            setPlaybackSpeed(resume.speed);
+        }
+
         setLoadState('loading');
         setLoadError(null);
-        setLoadPercent(0);
-        setLoadProgressText('Buffering initial race telemetry...');
+        setLoadProgressText('Waiting for race telemetry...');
         setIsStreamComplete(false);
-        setBufferedMinutes(0);
         setIsPlaying(false);
         setPointsByDriver({});
         setOutlinePoints([]);
@@ -592,12 +715,8 @@ export function RaceBroadcastView({
 
         const rawBucketByDriver: Record<number, TelemetryPoint[]> = {};
         const sanitizedByDriver: Record<number, TelemetryPoint[]> = {};
-        const fetchedMinutes = new Set<number>();
-        const emptyMinutes = new Set<number>();
+        const touchedDrivers = new Set<number>();
 
-        let foundAnyData = false;
-        let nonEmptyChunksCount = 0;
-        let detectedEndMinute = MAX_RACE_MINUTES;
         let globalMinMs = Infinity;
         let globalMaxMs = -Infinity;
         let playbackStarted = false;
@@ -607,14 +726,14 @@ export function RaceBroadcastView({
         try {
             const [driversPage, ...outlineChunks] = await Promise.all([
                 api.getRaceDrivers(raceId, 0, 50),
-                ...OUTLINE_SAMPLE_MINUTES.map((offsetMin) =>
+                ...OUTLINE_SAMPLE_MINUTES.map((minute) =>
                     api
                         .getTelemetryPoints(
                             raceId,
-                            formatLocalDateTimeParam(baseStartMs + offsetMin * CHUNK_SECONDS * 1000),
-                            CHUNK_SECONDS
+                            formatLocalDateTimeParam(baseStartMs + minute * OUTLINE_SAMPLE_SECONDS * 1000),
+                            OUTLINE_SAMPLE_SECONDS
                         )
-                        .catch(() => [])
+                        .catch((): RawTelemetry => [])
                 ),
             ]);
 
@@ -625,32 +744,12 @@ export function RaceBroadcastView({
             const expectedDriverCount = driversPage.content.length;
             if (expectedDriverCount === 0) {
                 setLoadState('empty');
-                setLoadPercent(100);
                 return;
             }
+            const minRequiredDrivers = Math.max(1, expectedDriverCount - 2);
 
             const outlineBuckets: Record<number, TelemetryPoint[]> = {};
-            for (const rawChunk of outlineChunks) {
-                for (const item of rawChunk) {
-                    if (!isValidCoordinate(item.x, item.y)) {
-                        continue;
-                    }
-                    const timeMs = parseUtcLocalDateTime(item.timestamp);
-                    if (!Number.isFinite(timeMs)) {
-                        continue;
-                    }
-                    if (!outlineBuckets[item.driverNumber]) {
-                        outlineBuckets[item.driverNumber] = [];
-                    }
-                    outlineBuckets[item.driverNumber].push({
-                        driverNumber: item.driverNumber,
-                        x: item.x,
-                        y: item.y,
-                        timestamp: item.timestamp,
-                        timeMs,
-                    });
-                }
-            }
+            outlineChunks.forEach((chunk) => addToBuckets(outlineBuckets, chunk));
 
             const sampledLap = extractSingleCleanLap(outlineBuckets, false);
             if (sampledLap && sampledLap.isClosed) {
@@ -658,180 +757,141 @@ export function RaceBroadcastView({
                 setOutlinePoints(sampledLap.points);
             }
 
-            const minRequiredDrivers = Math.max(1, expectedDriverCount - 2);
+            let nextWindow = 0;
+            let nonEmptyWindows = 0;
+            let emptyStreak = 0;
+            let failures = 0;
+            let lastPollAt = 0;
+            let reachedEnd = false;
 
-            while (!controller.cancelled) {
-                const activePlayheadMs = playbackStarted ? playbackMsRef.current : baseStartMs;
-                const playheadMinute = Math.max(
-                    0,
-                    Math.min(
-                        detectedEndMinute - 1,
-                        Math.floor((activePlayheadMs - baseStartMs) / (CHUNK_SECONDS * 1000))
-                    )
-                );
-
-                const candidates: number[] = [];
-                const seenCandidates = new Set<number>();
-
-                for (
-                    let m = playheadMinute;
-                    m < Math.min(detectedEndMinute, playheadMinute + LOOKAHEAD_MINUTES);
-                    m++
-                ) {
-                    if (!fetchedMinutes.has(m)) {
-                        candidates.push(m);
-                        seenCandidates.add(m);
+            while (!controller.cancelled && !reachedEnd) {
+                const batchSize =
+                    nextWindow < resumeWindows ? Math.min(RESTORE_BATCH_SIZE, resumeWindows - nextWindow) : 1;
+                let chunks: RawTelemetry[];
+                try {
+                    chunks = await Promise.all(
+                        Array.from({ length: batchSize }, (_, i) =>
+                            api.getTelemetryPoints(
+                                raceId,
+                                formatLocalDateTimeParam(baseStartMs + (nextWindow + i) * WINDOW_MS),
+                                WINDOW_SECONDS
+                            )
+                        )
+                    );
+                    failures = 0;
+                } catch (err) {
+                    failures += 1;
+                    if (!playbackStarted && failures >= MAX_FAILS_BEFORE_ERROR) {
+                        throw err;
                     }
+                    await sleep(RETRY_DELAY_MS);
+                    continue;
                 }
-
-                for (let m = 0; m < detectedEndMinute && candidates.length < PARALLEL_BATCH_SIZE * 2; m++) {
-                    if (!fetchedMinutes.has(m) && !seenCandidates.has(m)) {
-                        candidates.push(m);
-                        seenCandidates.add(m);
-                    }
-                }
-
-                if (candidates.length === 0) {
-                    break;
-                }
-
-                const batchOffsets = candidates.slice(0, PARALLEL_BATCH_SIZE);
-                for (const offset of batchOffsets) {
-                    fetchedMinutes.add(offset);
-                }
-
-                const batchResults = await Promise.all(
-                    batchOffsets.map((offsetMin) => {
-                        const chunkStartMs = baseStartMs + offsetMin * CHUNK_SECONDS * 1000;
-                        return api.getTelemetryPoints(
-                            raceId,
-                            formatLocalDateTimeParam(chunkStartMs),
-                            CHUNK_SECONDS
-                        );
-                    })
-                );
 
                 if (controller.cancelled) {
                     return;
                 }
 
-                const touchedDrivers = new Set<number>();
-
-                batchResults.forEach((rawChunk, idx) => {
-                    const offsetMin = batchOffsets[idx];
-                    if (rawChunk.length === 0) {
-                        emptyMinutes.add(offsetMin);
+                for (const chunk of chunks) {
+                    if (chunk.length === 0) {
+                        emptyStreak += 1;
                     } else {
-                        foundAnyData = true;
-                        nonEmptyChunksCount += 1;
-                        for (const item of rawChunk) {
-                            if (!isValidCoordinate(item.x, item.y)) {
-                                continue;
-                            }
-                            const timeMs = parseUtcLocalDateTime(item.timestamp);
-                            if (!Number.isFinite(timeMs)) {
-                                continue;
-                            }
-                            if (!rawBucketByDriver[item.driverNumber]) {
-                                rawBucketByDriver[item.driverNumber] = [];
-                            }
-                            rawBucketByDriver[item.driverNumber].push({
-                                driverNumber: item.driverNumber,
-                                x: item.x,
-                                y: item.y,
-                                timestamp: item.timestamp,
-                                timeMs,
-                            });
-                            touchedDrivers.add(item.driverNumber);
-                        }
+                        emptyStreak = 0;
+                        nonEmptyWindows += 1;
+                        addToBuckets(rawBucketByDriver, chunk, touchedDrivers);
                     }
-                });
+                }
+
+                nextWindow += batchSize;
+                loadedWindowsRef.current = nextWindow;
+                reachedEnd =
+                    nextWindow >= MAX_WINDOWS ||
+                    (nonEmptyWindows > 0
+                        ? emptyStreak >= EMPTY_WINDOWS_TO_FINISH
+                        : nextWindow >= NO_DATA_WINDOWS_LIMIT);
+
+                const canLock = nextWindow % LOCK_BLOCK_WINDOWS === 0 || reachedEnd;
+
+                const isRestoring = nextWindow < resumeWindows && !reachedEnd;
+                if (isRestoring) {
+                    setLoadProgressText(
+                        `Restoring broadcast (${Math.round((nextWindow / resumeWindows) * 100)}%)...`
+                    );
+                    if (!canLock) {
+                        continue;
+                    }
+                }
+
+                for (const driverNum of touchedDrivers) {
+                    const cleaned = sanitizeDriverTrack(rawBucketByDriver[driverNum]);
+                    if (cleaned.length > 0) {
+                        sanitizedByDriver[driverNum] = cleaned;
+                        globalMinMs = Math.min(globalMinMs, cleaned[0].timeMs);
+                        globalMaxMs = Math.max(globalMaxMs, cleaned[cleaned.length - 1].timeMs);
+                    }
+                }
+
+                if (!hasLockedOutline) {
+                    const fallbackLap = extractSingleCleanLap(sanitizedByDriver, true);
+                    if (fallbackLap) {
+                        hasLockedOutline = fallbackLap.isClosed && canLock;
+                        setOutlinePoints(fallbackLap.points);
+                    }
+                }
+
+                if (!hasLockedGridAnchor) {
+                    const detectedGrid = detectStartingGridPosition(sanitizedByDriver);
+                    if (detectedGrid) {
+                        hasLockedGridAnchor = canLock;
+                        setGridAnchorWorld(detectedGrid);
+                    }
+                }
 
                 if (touchedDrivers.size > 0) {
-                    for (const driverNum of touchedDrivers) {
-                        const cleaned = sanitizeDriverTrack(rawBucketByDriver[driverNum]);
-                        if (cleaned.length > 0) {
-                            sanitizedByDriver[driverNum] = cleaned;
-                            if (cleaned[0].timeMs < globalMinMs) {
-                                globalMinMs = cleaned[0].timeMs;
-                            }
-                            const lastPt = cleaned[cleaned.length - 1];
-                            if (lastPt.timeMs > globalMaxMs) {
-                                globalMaxMs = lastPt.timeMs;
-                            }
-                        }
-                    }
-
-                    if (!hasLockedOutline) {
-                        const fallbackLap = extractSingleCleanLap(sanitizedByDriver, true);
-                        if (fallbackLap) {
-                            if (fallbackLap.isClosed) {
-                                hasLockedOutline = true;
-                            }
-                            setOutlinePoints(fallbackLap.points);
-                        }
-                    }
-
-                    if (!hasLockedGridAnchor) {
-                        const detectedGrid = detectStartingGridPosition(sanitizedByDriver);
-                        if (detectedGrid) {
-                            hasLockedGridAnchor = true;
-                            setGridAnchorWorld(detectedGrid);
-                        }
-                    }
-
+                    touchedDrivers.clear();
                     setPointsByDriver({ ...sanitizedByDriver });
-                    if (Number.isFinite(globalMinMs) && Number.isFinite(globalMaxMs) && globalMaxMs > globalMinMs) {
+                    if (globalMaxMs > globalMinMs) {
                         setRaceTimeRange({ startMs: globalMinMs, endMs: globalMaxMs });
                     }
                 }
 
-                setBufferedMinutes(nonEmptyChunksCount);
-
-                if (!foundAnyData && fetchedMinutes.size >= 30) {
-                    detectedEndMinute = 0;
-                    break;
-                }
-
-                if (foundAnyData) {
-                    let trailingEmpty = 0;
-                    const maxFetched = Math.max(...fetchedMinutes);
-                    for (let m = maxFetched; m >= 0; m--) {
-                        if (!fetchedMinutes.has(m)) {
-                            break;
-                        }
-                        if (emptyMinutes.has(m)) {
-                            trailingEmpty += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if (trailingEmpty >= EMPTY_CHUNKS_TO_FINISH) {
-                        detectedEndMinute = Math.min(detectedEndMinute, maxFetched - trailingEmpty + 1);
-                    }
-                }
-
-                const loadedDriversWithPoints = Object.keys(sanitizedByDriver).length;
-                const hasInitialBuffer =
-                    loadedDriversWithPoints >= minRequiredDrivers &&
-                    Number.isFinite(globalMinMs) &&
-                    Number.isFinite(globalMaxMs) &&
-                    globalMaxMs > globalMinMs &&
-                    (nonEmptyChunksCount >= INITIAL_BUFFER_MINUTES || fetchedMinutes.size >= detectedEndMinute);
-
-                if (!playbackStarted) {
-                    const initPct = Math.min(95, Math.round((nonEmptyChunksCount / INITIAL_BUFFER_MINUTES) * 100));
-                    setLoadPercent(initPct);
+                if (!playbackStarted && !isRestoring) {
+                    const loadedDrivers = Object.keys(sanitizedByDriver).length;
                     setLoadProgressText(
-                        `Buffering initial stream (${nonEmptyChunksCount}/${INITIAL_BUFFER_MINUTES} min, ${loadedDriversWithPoints}/${expectedDriverCount} drivers)...`
+                        `Waiting for race telemetry (${loadedDrivers}/${expectedDriverCount} drivers)...`
                     );
 
-                    if (hasInitialBuffer) {
+                    const hasEnoughData =
+                        (nonEmptyWindows >= MIN_START_WINDOWS && loadedDrivers >= minRequiredDrivers) ||
+                        nonEmptyWindows >= LOCK_BLOCK_WINDOWS ||
+                        reachedEnd;
+
+                    if (hasEnoughData && globalMaxMs > globalMinMs) {
                         playbackStarted = true;
-                        setPlaybackMs(globalMinMs);
-                        setLoadPercent(100);
+                        lastPollAt = Date.now();
+                        setPlaybackMs(
+                            resume
+                                ? Math.min(globalMaxMs, Math.max(globalMinMs, resume.playbackMs))
+                                : globalMinMs
+                        );
                         setLoadState('ready');
-                        setIsPlaying(true);
+                        setIsPlaying(resume ? resume.isPlaying : true);
+                    }
+                }
+
+                if (!reachedEnd) {
+                    if (playbackStarted) {
+                        const getDelay = () =>
+                            lastPollAt + POLL_INTERVAL_MS / playbackSpeedRef.current - Date.now();
+                        while (!controller.cancelled && getDelay() > 0) {
+                            await sleep(Math.min(getDelay(), SPEED_CHECK_MS));
+                        }
+                        lastPollAt = Math.max(
+                            lastPollAt + POLL_INTERVAL_MS / playbackSpeedRef.current,
+                            Date.now() - POLL_INTERVAL_MS
+                        );
+                    } else if (!isRestoring) {
+                        await sleep(WARMUP_INTERVAL_MS);
                     }
                 }
             }
@@ -842,24 +902,8 @@ export function RaceBroadcastView({
 
             setIsStreamComplete(true);
 
-            const finalDriversCount = Object.keys(sanitizedByDriver).length;
-            if (
-                !playbackStarted &&
-                (finalDriversCount < minRequiredDrivers ||
-                    !Number.isFinite(globalMinMs) ||
-                    !Number.isFinite(globalMaxMs) ||
-                    globalMaxMs <= globalMinMs)
-            ) {
-                setLoadState('empty');
-                setLoadPercent(100);
-                return;
-            }
-
             if (!playbackStarted) {
-                setPlaybackMs(globalMinMs);
-                setLoadPercent(100);
-                setLoadState('ready');
-                setIsPlaying(true);
+                setLoadState('empty');
             }
         } catch (err) {
             if (controller.cancelled) {
@@ -867,12 +911,9 @@ export function RaceBroadcastView({
             }
             if (!playbackStarted) {
                 setLoadState('error');
-                setLoadError(
-                    err instanceof ApiError
-                        ? err.message
-                        : 'Failed to stream race telemetry.'
-                );
+                setLoadError(err instanceof ApiError ? err.message : 'Failed to stream race telemetry.');
             } else {
+                console.error(err);
                 setIsStreamComplete(true);
             }
         }
@@ -905,7 +946,7 @@ export function RaceBroadcastView({
         playbackMs >= raceTimeRange.endMs - 250;
 
     useEffect(() => {
-        if (loadState !== 'ready' || !isPlaying || isScrubbing || !raceTimeRange) {
+        if (loadState !== 'ready' || !isPlaying || !raceTimeRange) {
             return;
         }
 
@@ -936,7 +977,7 @@ export function RaceBroadcastView({
 
         frameId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(frameId);
-    }, [loadState, isPlaying, isScrubbing, playbackSpeed, raceTimeRange, isStreamComplete]);
+    }, [loadState, isPlaying, playbackSpeed, raceTimeRange, isStreamComplete]);
 
     const isRaceFinished =
         loadState === 'ready' &&
@@ -1333,10 +1374,7 @@ export function RaceBroadcastView({
         });
     }, [raceTimeRange, pointsByDriver, driversByNumber, attachedCars, startFinishWorld]);
 
-    const totalDurationMs = raceTimeRange ? Math.max(1, raceTimeRange.endMs - raceTimeRange.startMs) : 0;
-    const elapsedMs = raceTimeRange ? Math.max(0, Math.min(totalDurationMs, playbackMs - raceTimeRange.startMs)) : 0;
-    const remainingMs = Math.max(0, totalDurationMs - elapsedMs);
-    const progressPct = totalDurationMs > 0 ? Math.min(100, Math.max(0, (elapsedMs / totalDurationMs) * 100)) : 0;
+    const elapsedMs = raceTimeRange ? Math.max(0, playbackMs - raceTimeRange.startMs) : 0;
 
     const modalDriver =
         selectedModalDriverNumber !== null
@@ -1362,7 +1400,12 @@ export function RaceBroadcastView({
                 <div className="race-selector" style={{ maxWidth: '100%' }}>
                     <select
                         value={selectedRace ? selectedRace.raceId : ''}
-                        onChange={(e) => onSelectRace(e.target.value)}
+                        onChange={(e) => {
+                            if (!e.target.value) {
+                                removeRaceSession();
+                            }
+                            onSelectRace(e.target.value);
+                        }}
                         disabled={loadingRaces}
                         style={{ width: '100%', maxWidth: '100%' }}
                     >
@@ -1394,29 +1437,6 @@ export function RaceBroadcastView({
                         <div className="standby-pulse" />
                         <h3>Buffering race stream...</h3>
                         <p className="dim">{loadProgressText}</p>
-                        <div
-                            style={{
-                                width: '100%',
-                                height: '10px',
-                                borderRadius: '999px',
-                                background: 'rgba(15, 23, 42, 0.9)',
-                                border: '1px solid rgba(148, 163, 184, 0.3)',
-                                overflow: 'hidden',
-                                marginTop: '0.75rem',
-                            }}
-                        >
-                            <div
-                                style={{
-                                    width: `${loadPercent}%`,
-                                    height: '100%',
-                                    background: '#e10600',
-                                    transition: 'width 0.25s ease',
-                                }}
-                            />
-                        </div>
-                        <span className="mono dim" style={{ marginTop: '0.4rem', display: 'block' }}>
-                            {loadPercent}% — Playback starts as soon as the first {INITIAL_BUFFER_MINUTES} min are buffered
-                        </span>
                     </div>
                 </div>
             ) : loadState === 'error' || loadState === 'empty' ? (
@@ -1484,11 +1504,6 @@ export function RaceBroadcastView({
                                     fontSize: '0.82rem',
                                 }}
                             >
-                                {!isStreamComplete && (
-                                    <span className="mono dim">
-                                        Buffered: {bufferedMinutes}m
-                                    </span>
-                                )}
                                 <span className="mono dim">
                                     {raceTimeRange ? `Start: ${formatUtcClock(raceTimeRange.startMs)}` : ''}
                                 </span>
@@ -1589,49 +1604,6 @@ export function RaceBroadcastView({
                                     gap: '0.55rem',
                                 }}
                             >
-                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                    <input
-                                        type="range"
-                                        min={raceTimeRange.startMs}
-                                        max={raceTimeRange.endMs}
-                                        step={100}
-                                        value={Math.min(raceTimeRange.endMs, Math.max(raceTimeRange.startMs, playbackMs))}
-                                        onMouseDown={() => {
-                                            wasPlayingBeforeScrubRef.current = isPlaying;
-                                            setIsScrubbing(true);
-                                        }}
-                                        onTouchStart={() => {
-                                            wasPlayingBeforeScrubRef.current = isPlaying;
-                                            setIsScrubbing(true);
-                                        }}
-                                        onChange={(e) => {
-                                            const val = Number(e.target.value);
-                                            setPlaybackMs(val);
-                                            if (val < raceTimeRange.endMs - 100) {
-                                                setShowStandingsModal(false);
-                                            }
-                                        }}
-                                        onMouseUp={() => {
-                                            setIsScrubbing(false);
-                                            if (wasPlayingBeforeScrubRef.current) {
-                                                setIsPlaying(true);
-                                            }
-                                        }}
-                                        onTouchEnd={() => {
-                                            setIsScrubbing(false);
-                                            if (wasPlayingBeforeScrubRef.current) {
-                                                setIsPlaying(true);
-                                            }
-                                        }}
-                                        style={{
-                                            width: '100%',
-                                            accentColor: '#e10600',
-                                            cursor: 'pointer',
-                                            height: '6px',
-                                        }}
-                                    />
-                                </div>
-
                                 <div
                                     style={{
                                         display: 'flex',
@@ -1642,51 +1614,20 @@ export function RaceBroadcastView({
                                     }}
                                 >
                                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
-                                        <button
-                                            type="button"
-                                            className="btn btn-primary btn-sm"
-                                            onClick={() => {
-                                                if (playbackMs >= raceTimeRange.endMs && isStreamComplete) {
-                                                    setPlaybackMs(raceTimeRange.startMs);
-                                                    setShowStandingsModal(false);
-                                                    setIsPlaying(true);
-                                                } else {
-                                                    setIsPlaying((prev) => !prev);
-                                                }
-                                            }}
-                                        >
-                                            {isPlaying ? 'Pause' : 'Play'}
-                                        </button>
-
-                                        <button
-                                            type="button"
-                                            className="btn btn-secondary btn-sm"
-                                            onClick={() => {
-                                                setShowStandingsModal(false);
-                                                setPlaybackMs((prev) =>
-                                                    Math.max(raceTimeRange.startMs, prev - 15000)
-                                                );
-                                            }}
-                                        >
-                                            -15s
-                                        </button>
-
-                                        <button
-                                            type="button"
-                                            className="btn btn-secondary btn-sm"
-                                            onClick={() =>
-                                                setPlaybackMs((prev) =>
-                                                    Math.min(raceTimeRange.endMs, prev + 15000)
-                                                )
-                                            }
-                                        >
-                                            +15s
-                                        </button>
+                                        {!isRaceFinished && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-primary btn-sm"
+                                                onClick={() => setIsPlaying((prev) => !prev)}
+                                            >
+                                                {isPlaying ? 'Pause' : 'Play'}
+                                            </button>
+                                        )}
 
                                         <select
                                             value={playbackSpeed}
                                             onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
-                                            style={{ padding: '0.3rem 0.5rem', borderRadius: '6px' }}
+                                            style={{ width: 'auto', flex: '0 0 auto', margin: 0, padding: '0.3rem 0.5rem', borderRadius: '6px' }}
                                         >
                                             <option value={1}>1x</option>
                                             <option value={2}>2x</option>
@@ -1716,14 +1657,7 @@ export function RaceBroadcastView({
                                             fontSize: '0.82rem',
                                         }}
                                     >
-                                        <span>
-                                            {formatDuration(elapsedMs)} / {formatDuration(totalDurationMs)}
-                                        </span>
-                                        <span className="dim">
-                                            {isStreamComplete
-                                                ? `Remaining: -${formatDuration(remainingMs)} (${Math.round(progressPct)}%)`
-                                                : `Buffered window: ${formatDuration(totalDurationMs)}`}
-                                        </span>
+                                        <span>{formatDuration(elapsedMs)}</span>
                                     </div>
                                 </div>
                             </div>

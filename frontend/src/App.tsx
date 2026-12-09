@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from './api/client';
 import { AdminControls } from './components/AdminControls';
 import { AuthScreen } from './components/AuthScreen';
-import { RaceBroadcastView } from './components/RaceBroadcastView';
+import {clearRaceStreamSession, RaceBroadcastView} from './components/RaceBroadcastView';
 import type {
     AttachedDriverCar,
     DriverResponse,
@@ -123,6 +123,7 @@ export function App() {
         setSelectedRaceId('');
         setDrivers([]);
         setAttachedCars({});
+        clearRaceStreamSession();
     }, []);
 
     useEffect(() => {
