@@ -187,8 +187,10 @@ export function App() {
         return () => window.removeEventListener('auth:expired', handleLogout);
     }, [handleLogout]);
 
-    const loadRaces = useCallback(async (preferredRaceId?: string) => {
-        setLoadingRaces(true);
+    const loadRaces = useCallback(async (preferredRaceId?: string, silent = false) => {
+        if (!silent) {
+            setLoadingRaces(true);
+        }
         try {
             const page = await api.getRaces(0, 100);
             setRaces(page.content);
@@ -202,9 +204,13 @@ export function App() {
                 return '';
             });
         } catch {
-            setRaces([]);
+            if (!silent) {
+                setRaces([]);
+            }
         } finally {
-            setLoadingRaces(false);
+            if (!silent) {
+                setLoadingRaces(false);
+            }
         }
     }, []);
 

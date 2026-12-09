@@ -57,7 +57,7 @@ export interface DriverResponse {
     fullName: string;
 }
 
-export type RaceImportStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED' | string;
+export type RaceImportStatus = 'PENDING' | 'COMPLETED' | 'PARTIAL';
 
 export interface RaceResponse {
     raceId: string;

@@ -4,6 +4,7 @@ import type {
     AttachedDriverCar,
     CarAnalysisResponse,
     DriverResponse,
+    RaceImportStatus,
     RaceResponse,
 } from '../types/api';
 
@@ -12,7 +13,7 @@ interface AdminControlsProps {
     selectedRaceId: string;
     onSelectRace?: (raceId: string) => void;
     drivers: DriverResponse[];
-    onRacesChanged: (createdRaceId?: string) => Promise<void>;
+    onRacesChanged: (createdRaceId?: string, silent?: boolean) => Promise<void>;
     onRaceImportCompleted?: (raceId: string) => Promise<void> | void;
     onCarAttached: (driverNumber: number, data: AttachedDriverCar) => void;
 }
@@ -24,24 +25,28 @@ interface ExtendedCarAnalysis extends CarAnalysisResponse {
     summary?: string | null;
 }
 
-function isRaceCompleted(race: RaceResponse): boolean {
-    return String(race.importStatus ?? '').toUpperCase() === 'COMPLETED';
-}
-
-function isRaceFailed(race: RaceResponse): boolean {
-    return String(race.importStatus ?? '').toUpperCase() === 'FAILED';
-}
-
-function isRaceImporting(race: RaceResponse): boolean {
-    return !isRaceCompleted(race) && !isRaceFailed(race);
-}
-
 function formatRaceDateOnly(value?: string): string {
     if (!value) {
         return '';
     }
     const tIndex = value.indexOf('T');
     return tIndex > 0 ? value.substring(0, tIndex) : value.slice(0, 10);
+}
+
+function normalizeStatus(race: RaceResponse): RaceImportStatus {
+    const status = String(race.importStatus ?? 'PENDING').toUpperCase();
+    if (status === 'COMPLETED' || status === 'PARTIAL') {
+        return status;
+    }
+    return 'PENDING';
+}
+
+function isRacePending(race: RaceResponse): boolean {
+    return normalizeStatus(race) === 'PENDING';
+}
+
+function isRaceCompleted(race: RaceResponse): boolean {
+    return normalizeStatus(race) === 'COMPLETED';
 }
 
 export function AdminControls({
@@ -68,14 +73,14 @@ export function AdminControls({
 
     const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-    const prevStatusesRef = useRef<Record<string, { status: string; raceName: string }>>({});
+    const prevStatusesRef = useRef<Record<string, { status: RaceImportStatus; raceName: string }>>({});
     const onRaceImportCompletedRef = useRef(onRaceImportCompleted);
     onRaceImportCompletedRef.current = onRaceImportCompleted;
     const onSelectRaceRef = useRef(onSelectRace);
     onSelectRaceRef.current = onSelectRace;
 
-    const importingRaces = races.filter(isRaceImporting);
-    const hasPendingRaces = importingRaces.length > 0;
+    const pendingRaces = races.filter(isRacePending);
+    const hasPendingRaces = pendingRaces.length > 0;
 
     useEffect(() => {
         setSelectedDriverNumber('');
@@ -83,40 +88,30 @@ export function AdminControls({
 
     useEffect(() => {
         const prevMap = prevStatusesRef.current;
-        const currentIds = new Set(races.map((r) => r.raceId));
-
-        for (const [prevId, prevInfo] of Object.entries(prevMap)) {
-            if (prevInfo.status !== 'COMPLETED' && prevInfo.status !== 'FAILED' && !currentIds.has(prevId)) {
-                setFeedback({
-                    type: 'err',
-                    text: `Background import for "${prevInfo.raceName}" failed and the race was removed`,
-                });
-            }
-        }
 
         for (const race of races) {
-            const currentStatus = String(race.importStatus ?? 'PENDING').toUpperCase();
+            const currentStatus = normalizeStatus(race);
             const prevInfo = prevMap[race.raceId];
 
-            if (prevInfo && prevInfo.status !== 'COMPLETED' && currentStatus === 'COMPLETED') {
+            if (prevInfo && prevInfo.status === 'PENDING' && currentStatus === 'COMPLETED') {
                 setFeedback({
                     type: 'ok',
                     text: `Race "${race.raceName}" import completed`,
                 });
                 onSelectRaceRef.current?.(race.raceId);
                 void onRaceImportCompletedRef.current?.(race.raceId);
-            } else if (prevInfo && prevInfo.status !== 'FAILED' && currentStatus === 'FAILED') {
+            } else if (prevInfo && prevInfo.status === 'PENDING' && currentStatus === 'PARTIAL') {
                 setFeedback({
                     type: 'err',
-                    text: `Race "${race.raceName}" import failed`,
+                    text: `Race "${race.raceName}" import finished with PARTIAL data`,
                 });
             }
         }
 
-        const nextMap: Record<string, { status: string; raceName: string }> = {};
+        const nextMap: Record<string, { status: RaceImportStatus; raceName: string }> = {};
         for (const race of races) {
             nextMap[race.raceId] = {
-                status: String(race.importStatus ?? 'PENDING').toUpperCase(),
+                status: normalizeStatus(race),
                 raceName: race.raceName,
             };
         }
@@ -129,7 +124,7 @@ export function AdminControls({
         }
 
         const interval = window.setInterval(() => {
-            void onRacesChanged();
+            void onRacesChanged(undefined, true);
         }, 3000);
 
         return () => window.clearInterval(interval);
@@ -164,7 +159,15 @@ export function AdminControls({
             });
 
             setRaceName('');
-            await onRacesChanged(created.raceId);
+
+            if (!created.alreadyExists && created.raceId) {
+                prevStatusesRef.current[created.raceId] = {
+                    status: 'PENDING',
+                    raceName: created.raceName,
+                };
+            }
+
+            await onRacesChanged(created.raceId, true);
 
             if (created.alreadyExists) {
                 onSelectRace?.(created.raceId);
@@ -176,7 +179,7 @@ export function AdminControls({
         } catch (err) {
             setFeedback({
                 type: 'err',
-                text: err instanceof ApiError ? err.message : 'Failed to create race.',
+                text: err instanceof ApiError ? err.message : 'Failed to create race',
             });
         } finally {
             setCreatingRace(false);
@@ -184,10 +187,10 @@ export function AdminControls({
     };
 
     const handleDeleteRace = async (race: RaceResponse) => {
-        if (!isRaceCompleted(race)) {
+        if (isRacePending(race)) {
             setFeedback({
                 type: 'err',
-                text: `Race "${race.raceName}" cannot be deleted until its status is COMPLETED`,
+                text: `Race "${race.raceName}" cannot be deleted while import is PENDING`,
             });
             return;
         }
@@ -199,7 +202,7 @@ export function AdminControls({
             if (selectedRaceId === race.raceId) {
                 onSelectRace?.('');
             }
-            await onRacesChanged();
+            await onRacesChanged(undefined, true);
             setFeedback({ type: 'ok', text: `Race "${race.raceName}" deleted.` });
         } catch (err) {
             setFeedback({
@@ -261,9 +264,9 @@ export function AdminControls({
 
     return (
         <section className="admin-wrapper">
-            {importingRaces.map((race) => (
+            {pendingRaces.map((race) => (
                 <div key={race.raceId} className="alert alert-ok">
-                    Race "{race.raceName}" is currently importing ({race.importStatus})...
+                    Race "{race.raceName}" is currently importing...
                 </div>
             ))}
 
@@ -316,7 +319,8 @@ export function AdminControls({
                         ) : (
                             <ul className="compact-list">
                                 {races.map((race, idx) => {
-                                    const completed = isRaceCompleted(race);
+                                    const status = normalizeStatus(race);
+                                    const pending = status === 'PENDING';
                                     return (
                                         <li key={race.raceId || idx} className="compact-list-item">
                                             <div>
@@ -324,20 +328,17 @@ export function AdminControls({
                                                 <span className="mono dim">
                                                     ({formatRaceDateOnly(race.raceDate)})
                                                 </span>
-                                                {!completed && (
-                                                    <span className="pill pill-wait">
-                                                        {' '}
-                                                        {race.importStatus}
-                                                    </span>
+                                                {status !== 'COMPLETED' && (
+                                                    <span className="pill pill-wait"> {status}</span>
                                                 )}
                                             </div>
                                             <button
                                                 type="button"
                                                 className="btn btn-danger btn-sm"
-                                                disabled={!completed || deletingId === race.raceId || !race.raceId}
+                                                disabled={pending || deletingId === race.raceId || !race.raceId}
                                                 title={
-                                                    !completed
-                                                        ? 'Race can only be deleted after status becomes COMPLETED'
+                                                    pending
+                                                        ? 'Race cannot be deleted while import is PENDING'
                                                         : 'Delete race'
                                                 }
                                                 onClick={() => handleDeleteRace(race)}
@@ -382,7 +383,9 @@ export function AdminControls({
                             </p>
                         ) : selectedRaceObj && !isRaceCompleted(selectedRaceObj) ? (
                             <p className="dim">
-                                Race is still importing ({selectedRaceObj.importStatus})...
+                                {isRacePending(selectedRaceObj)
+                                    ? 'Race is still importing (PENDING)...'
+                                    : 'Race import is PARTIAL; car attachment is available only for COMPLETED races.'}
                             </p>
                         ) : drivers.length === 0 ? (
                             <p className="dim">

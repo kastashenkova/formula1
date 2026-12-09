@@ -2,6 +2,7 @@ import type {
     AnalysisStatus,
     CarAnalysisResponse,
     DriverResponse,
+    RaceImportStatus,
     RaceResponse,
 } from '../types/api';
 
@@ -29,7 +30,7 @@ export interface RaceImportResult {
     raceName: string;
     raceDate?: string;
     sessionKey?: number;
-    importStatus?: string;
+    importStatus?: RaceImportStatus;
     alreadyExists: boolean;
 }
 
@@ -117,19 +118,26 @@ export function extractApiErrorMessage(status: number, rawBody: string): string 
     return statusFallbackMessage(status);
 }
 
-function normalizeRace(raw: Record<string, unknown>): RaceResponse {
-    const rawStatus = raw.importStatus ?? raw.import_status ?? raw.status;
-    const importStatus =
+function parseRaceImportStatus(rawStatus: unknown): RaceImportStatus {
+    const normalized =
         typeof rawStatus === 'string' && rawStatus.trim().length > 0
             ? rawStatus.trim().toUpperCase()
             : 'PENDING';
+    if (normalized === 'COMPLETED' || normalized === 'PARTIAL') {
+        return normalized;
+    }
+    return 'PENDING';
+}
+
+function normalizeRace(raw: Record<string, unknown>): RaceResponse {
+    const rawStatus = raw.importStatus ?? raw.import_status ?? raw.status;
 
     return {
         raceId: String(raw.raceId ?? raw.race_id ?? raw.id ?? ''),
         raceName: String(raw.raceName ?? raw.race_name ?? 'Unknown Race'),
         raceDate: String(raw.raceDate ?? raw.race_date ?? ''),
         sessionKey: Number(raw.sessionKey ?? raw.session_key ?? 0),
-        importStatus,
+        importStatus: parseRaceImportStatus(rawStatus),
     };
 }
 
@@ -277,10 +285,7 @@ export const api = {
                 raw.sessionKey != null || raw.session_key != null
                     ? Number(raw.sessionKey ?? raw.session_key)
                     : undefined,
-            importStatus:
-                typeof rawStatus === 'string' && rawStatus.trim().length > 0
-                    ? rawStatus.trim().toUpperCase()
-                    : undefined,
+            importStatus: rawStatus != null ? parseRaceImportStatus(rawStatus) : undefined,
             alreadyExists: Boolean(raw.alreadyExists ?? raw.already_exists ?? false),
         };
     },
