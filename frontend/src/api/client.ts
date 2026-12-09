@@ -29,6 +29,7 @@ export interface RaceImportResult {
     raceName: string;
     raceDate?: string;
     sessionKey?: number;
+    importStatus?: string;
     alreadyExists: boolean;
 }
 
@@ -117,11 +118,18 @@ export function extractApiErrorMessage(status: number, rawBody: string): string 
 }
 
 function normalizeRace(raw: Record<string, unknown>): RaceResponse {
+    const rawStatus = raw.importStatus ?? raw.import_status ?? raw.status;
+    const importStatus =
+        typeof rawStatus === 'string' && rawStatus.trim().length > 0
+            ? rawStatus.trim().toUpperCase()
+            : 'PENDING';
+
     return {
         raceId: String(raw.raceId ?? raw.race_id ?? raw.id ?? ''),
         raceName: String(raw.raceName ?? raw.race_name ?? 'Unknown Race'),
         raceDate: String(raw.raceDate ?? raw.race_date ?? ''),
         sessionKey: Number(raw.sessionKey ?? raw.session_key ?? 0),
+        importStatus,
     };
 }
 
@@ -260,6 +268,7 @@ export const api = {
             method: 'POST',
             body: JSON.stringify(payload),
         });
+        const rawStatus = raw.importStatus ?? raw.import_status ?? raw.status;
         return {
             raceId: String(raw.raceId ?? raw.race_id ?? ''),
             raceName: String(raw.raceName ?? raw.race_name ?? payload.raceName),
@@ -267,6 +276,10 @@ export const api = {
             sessionKey:
                 raw.sessionKey != null || raw.session_key != null
                     ? Number(raw.sessionKey ?? raw.session_key)
+                    : undefined,
+            importStatus:
+                typeof rawStatus === 'string' && rawStatus.trim().length > 0
+                    ? rawStatus.trim().toUpperCase()
                     : undefined,
             alreadyExists: Boolean(raw.alreadyExists ?? raw.already_exists ?? false),
         };

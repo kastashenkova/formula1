@@ -287,7 +287,7 @@ public class RaceIntegrationTest {
         mockMvc.perform(MockMvcRequestBuilders.get("/api/races/{id}", invalidId))
                 .andExpect(status().isNotFound())
                 .andExpect(content().string(containsString(
-                        String.format("Race with id: %s not found", invalidId))));
+                        String.format("Race with id %s not found", invalidId))));
     }
 
     @Test
@@ -374,7 +374,7 @@ public class RaceIntegrationTest {
 
         mockMvc.perform(delete("/api/races/{id}", invalidId).with(csrf()))
                 .andExpect(status().isNotFound())
-                .andExpect(content().string(containsString(String.format("Race with id: %s not found", invalidId))));
+                .andExpect(content().string(containsString(String.format("Race with id %s not found", invalidId))));
 
         int rowsChanged = jdbc.sql("select count(*) from races")
                 .query(Integer.class)
@@ -419,7 +419,7 @@ public class RaceIntegrationTest {
 
         mockMvc.perform(MockMvcRequestBuilders.get("/api/races/{id}/drivers", invalidId))
                 .andExpect(status().isNotFound())
-                .andExpect(content().string(containsString(String.format("Race with id: %s not found", invalidId))));
+                .andExpect(content().string(containsString(String.format("Race with id %s not found", invalidId))));
     }
 
     private UUID raceIdByName(String name) {

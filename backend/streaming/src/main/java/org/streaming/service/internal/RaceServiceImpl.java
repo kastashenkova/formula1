@@ -25,6 +25,7 @@ import org.streaming.dto.RaceResponseDto;
 import org.streaming.entity.RaceEntity;
 import org.streaming.enums.RaceImportStatus;
 import org.streaming.exception.DuplicateRaceException;
+import org.streaming.exception.InvalidRaceImportDataStatusException;
 import org.streaming.exception.RaceNotFound;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.RaceRepository;
@@ -113,8 +114,11 @@ public class RaceServiceImpl implements RaceService {
     @Override
     @AuditAction(action = "RACE_DELETE")
     public void deleteRace(UUID id) {
-        if (!raceRepository.existsById(id)) {
-            throw new EntityNotFoundException(String.format(RACE_NOT_FOUND_MSG, id));
+        RaceEntity raceEntity = raceRepository.findById(id).orElseThrow(() ->
+                new EntityNotFoundException(String.format(RACE_NOT_FOUND_MSG, id)));
+
+        if (!RaceImportStatus.COMPLETED.name().equals(raceEntity.getImportStatus())) {
+            throw new InvalidRaceImportDataStatusException(String.format(RACE_NOT_FOUND_MSG, id));
         }
 
         raceDataCleaner.deleteRace(id);

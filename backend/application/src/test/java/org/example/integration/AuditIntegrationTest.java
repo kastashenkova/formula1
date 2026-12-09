@@ -88,7 +88,7 @@ public class AuditIntegrationTest {
         assertThat((String) audit.get("arguments")).contains(missingRaceId.toString());
         assertThat(audit.get("result")).isNull();
         assertThat((String) audit.get("error_message"))
-                .isEqualTo("Race with id: " + missingRaceId + " not found");
+                .isEqualTo("Race with id " + missingRaceId + " not found");
     }
 
     @Test

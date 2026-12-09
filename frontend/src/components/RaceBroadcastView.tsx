@@ -85,37 +85,16 @@ const MAX_INTERPOLATION_GAP_MS = 6000;
 const MAX_SPEED_UNITS_PER_SEC = 1800;
 const MIN_LAP_DURATION_MS = 45_000;
 const MAX_LAP_DURATION_MS = 165_000;
-const IMPORTING_RACES_STORAGE_KEY = 'f1_importing_race_ids';
+
+function isRaceCompleted(race: RaceResponse): boolean {
+    return String(race.importStatus ?? '').toUpperCase() === 'COMPLETED';
+}
 
 function isValidCoordinate(x: number, y: number): boolean {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
         return false;
     }
     return !(Math.abs(x) < 1 && Math.abs(y) < 1);
-}
-
-function readImportingRaceIds(): Set<string> {
-    try {
-        const raw = window.localStorage.getItem(IMPORTING_RACES_STORAGE_KEY);
-        if (!raw) {
-            return new Set();
-        }
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-    } catch {
-        return new Set();
-    }
-}
-
-function removeImportingRaceId(raceId: string): void {
-    try {
-        const current = readImportingRaceIds();
-        if (current.delete(raceId)) {
-            window.localStorage.setItem(IMPORTING_RACES_STORAGE_KEY, JSON.stringify([...current]));
-        }
-    } catch {
-        // ignore storage errors
-    }
 }
 
 function formatRaceDateOnly(value?: string): string {
@@ -523,52 +502,6 @@ function buildTrackPath(
     return commands.join(' ');
 }
 
-async function probeRaceReadiness(race: RaceResponse): Promise<{
-    hasDrivers: boolean;
-    allDriversHaveTelemetry: boolean;
-    samplePoints: number;
-}> {
-    const driversPage = await api.getRaceDrivers(race.raceId, 0, 50);
-    const totalDrivers = driversPage.content.length;
-    if (totalDrivers === 0) {
-        return { hasDrivers: false, allDriversHaveTelemetry: false, samplePoints: 0 };
-    }
-
-    const baseStartMs = parseUtcLocalDateTime(race.raceDate);
-    if (!Number.isFinite(baseStartMs)) {
-        return { hasDrivers: true, allDriversHaveTelemetry: false, samplePoints: 0 };
-    }
-
-    const sampleOffsetsMin = [5, 35, 65];
-    const chunks = await Promise.all(
-        sampleOffsetsMin.map((offsetMin) =>
-            api
-                .getTelemetryPoints(
-                    race.raceId,
-                    formatLocalDateTimeParam(baseStartMs + offsetMin * 60 * 1000),
-                    60
-                )
-                .catch(() => [])
-        )
-    );
-
-    const driverSet = new Set<number>();
-    let samplePoints = 0;
-    for (const chunk of chunks) {
-        for (const pt of chunk) {
-            if (!isValidCoordinate(pt.x, pt.y)) {
-                continue;
-            }
-            samplePoints += 1;
-            driverSet.add(Number(pt.driverNumber));
-        }
-    }
-
-    const minExpectedDrivers = Math.max(1, totalDrivers - 2);
-    const allDriversHaveTelemetry = samplePoints > 0 && driverSet.size >= minExpectedDrivers;
-    return { hasDrivers: true, allDriversHaveTelemetry, samplePoints };
-}
-
 export function RaceBroadcastView({
                                       races,
                                       selectedRaceId,
@@ -578,125 +511,10 @@ export function RaceBroadcastView({
                                       loadingDrivers,
                                       attachedCars,
                                   }: RaceBroadcastViewProps) {
-    const [readyRaceIds, setReadyRaceIds] = useState<Record<string, boolean>>({});
-    const readyRaceIdsRef = useRef<Record<string, boolean>>({});
-    readyRaceIdsRef.current = readyRaceIds;
-
-    const verifyingRef = useRef(false);
-    const sampleHistoryRef = useRef<Record<string, { samplePoints: number; stableCount: number }>>({});
-
-    useEffect(() => {
-        if (races.length === 0) {
-            setReadyRaceIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-            return;
-        }
-
-        let cancelled = false;
-        let intervalId: number | null = null;
-
-        const verifyRaces = async () => {
-            if (verifyingRef.current) {
-                return;
-            }
-            verifyingRef.current = true;
-
-            try {
-                const importingSet = readImportingRaceIds();
-                const currentReady = readyRaceIdsRef.current;
-                const updates: Record<string, boolean> = {};
-                let stillPending = false;
-
-                await Promise.all(
-                    races.map(async (race) => {
-                        if (currentReady[race.raceId] && !importingSet.has(race.raceId)) {
-                            updates[race.raceId] = true;
-                            return;
-                        }
-
-                        try {
-                            const probe = await probeRaceReadiness(race);
-                            if (!probe.hasDrivers || !probe.allDriversHaveTelemetry) {
-                                updates[race.raceId] = false;
-                                stillPending = true;
-                                return;
-                            }
-
-                            if (importingSet.has(race.raceId)) {
-                                const prev = sampleHistoryRef.current[race.raceId];
-                                if (prev && prev.samplePoints === probe.samplePoints) {
-                                    const nextStable = prev.stableCount + 1;
-                                    sampleHistoryRef.current[race.raceId] = {
-                                        samplePoints: probe.samplePoints,
-                                        stableCount: nextStable,
-                                    };
-                                    if (nextStable >= 1) {
-                                        removeImportingRaceId(race.raceId);
-                                        updates[race.raceId] = true;
-                                    } else {
-                                        updates[race.raceId] = false;
-                                        stillPending = true;
-                                    }
-                                } else {
-                                    sampleHistoryRef.current[race.raceId] = {
-                                        samplePoints: probe.samplePoints,
-                                        stableCount: 0,
-                                    };
-                                    updates[race.raceId] = false;
-                                    stillPending = true;
-                                }
-                            } else {
-                                updates[race.raceId] = true;
-                            }
-                        } catch {
-                            updates[race.raceId] = false;
-                            stillPending = true;
-                        }
-                    })
-                );
-
-                if (cancelled) {
-                    return;
-                }
-
-                setReadyRaceIds((prev) => {
-                    let changed = false;
-                    for (const [id, isReady] of Object.entries(updates)) {
-                        if (prev[id] !== isReady) {
-                            changed = true;
-                            break;
-                        }
-                    }
-                    return changed ? { ...prev, ...updates } : prev;
-                });
-
-                if (!stillPending && intervalId !== null) {
-                    window.clearInterval(intervalId);
-                    intervalId = null;
-                }
-            } finally {
-                verifyingRef.current = false;
-            }
-        };
-
-        void verifyRaces();
-        intervalId = window.setInterval(() => {
-            void verifyRaces();
-        }, 5000);
-
-        return () => {
-            cancelled = true;
-            if (intervalId !== null) {
-                window.clearInterval(intervalId);
-            }
-        };
-    }, [races]);
-
-    const visibleRaces = useMemo(() => {
-        const importingSet = readImportingRaceIds();
-        return races.filter(
-            (race) => readyRaceIds[race.raceId] && !importingSet.has(race.raceId)
-        );
-    }, [races, readyRaceIds]);
+    const visibleRaces = useMemo(
+        () => races.filter(isRaceCompleted),
+        [races]
+    );
 
     const selectedRace = visibleRaces.find((r) => r.raceId === selectedRaceId) ?? null;
     const readySelectedRaceId = selectedRace?.raceId ?? '';
@@ -1198,14 +1016,10 @@ export function RaceBroadcastView({
             return {
                 mainLoop: '',
                 startFinish: null as null | {
-                    cx: number;
-                    cy: number;
                     x1: number;
                     y1: number;
                     x2: number;
                     y2: number;
-                    labelX: number;
-                    labelY: number;
                 },
             };
         }
@@ -1222,31 +1036,20 @@ export function RaceBroadcastView({
             const pdx = ahead.px - center.px;
             const pdy = ahead.py - center.py;
             const pLen = Math.hypot(pdx, pdy) || 1;
-            const tx = pdx / pLen;
-            const ty = pdy / pLen;
-            const nx = -ty;
-            const ny = tx;
+            const nx = -(pdy / pLen);
+            const ny = pdx / pLen;
 
             const halfTrackWidth = 14;
-            const rawLabelX = center.px + nx * 32;
-            const rawLabelY = center.py + ny * 32;
-            const labelX = Math.max(54, Math.min(stageSize.width - 54, rawLabelX));
-            const labelY = Math.max(24, Math.min(stageSize.height - 24, rawLabelY));
-
             startFinish = {
-                cx: center.px,
-                cy: center.py,
                 x1: center.px - nx * halfTrackWidth,
                 y1: center.py - ny * halfTrackWidth,
                 x2: center.px + nx * halfTrackWidth,
                 y2: center.py + ny * halfTrackWidth,
-                labelX,
-                labelY,
             };
         }
 
         return { mainLoop, startFinish };
-    }, [projection, outlinePoints, startFinishWorld, stageSize]);
+    }, [projection, outlinePoints, startFinishWorld]);
 
     const staticTrackLayer = useMemo(() => {
         if (!circuitPaths.mainLoop) {

@@ -57,12 +57,14 @@ export interface DriverResponse {
     fullName: string;
 }
 
+export type RaceImportStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED' | string;
+
 export interface RaceResponse {
     raceId: string;
     raceName: string;
     raceDate: string;
     sessionKey: number;
-    drivers?: DriverResponse[];
+    importStatus: RaceImportStatus;
 }
 
 export type AnalysisStatus = 'SUCCESS' | 'FALLBACK';
