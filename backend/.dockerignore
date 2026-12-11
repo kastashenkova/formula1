@@ -1,0 +1,7 @@
+﻿target/
+**/target/
+.git/
+.idea/
+*.iml
+.env
+node_modules

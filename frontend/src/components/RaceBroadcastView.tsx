@@ -1,0 +1,2119 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, ApiError } from '../api/client';
+import type { AttachedDriverCar, DriverResponse, RaceResponse } from '../types/api';
+
+interface RaceBroadcastViewProps {
+    races: RaceResponse[];
+    selectedRaceId: string;
+    onSelectRace: (raceId: string) => void;
+    drivers: DriverResponse[];
+    loadingRaces: boolean;
+    loadingDrivers: boolean;
+    attachedCars: Record<number, AttachedDriverCar>;
+}
+
+interface TelemetryPoint {
+    driverNumber: number;
+    x: number;
+    y: number;
+    timestamp: string;
+    timeMs: number;
+}
+
+type ExtendedDriver = DriverResponse & {
+    teamName?: string | null;
+    nameAcronym?: string | null;
+    broadcastName?: string | null;
+    countryCode?: string | null;
+};
+
+type ExtendedAttachedCar = AttachedDriverCar & {
+    carNumber?: number | null;
+    driver?: string | null;
+    confidence?: number | null;
+    summary?: string | null;
+    liveryColors?: string[] | null;
+};
+
+interface DriverLivePosition {
+    driverNumber: number;
+    x: number;
+    y: number;
+    timestamp: string;
+    inactive: boolean;
+}
+
+interface StartFinishWorld {
+    x: number;
+    y: number;
+    tx: number;
+    ty: number;
+}
+
+interface DriverStandingRow {
+    position: number;
+    driverNumber: number;
+    fullName: string;
+    teamName: string | null;
+    lapsCompleted: number;
+    finishTimeMs: number;
+    totalDistance: number;
+    dnf: boolean;
+    gapLabel: string;
+}
+
+interface ExtractedLap {
+    points: TelemetryPoint[];
+    isClosed: boolean;
+}
+
+const DRIVER_COLORS = [
+    '#38bdf8', '#f97316', '#a855f7', '#22c55e', '#eab308',
+    '#ec4899', '#14b8a6', '#f43f5e', '#8b5cf6', '#84cc16',
+    '#06b6d4', '#fb7185', '#3b82f6', '#f59e0b', '#10b981',
+    '#e879f9', '#60a5fa', '#fb923c', '#2dd4bf', '#facc15',
+];
+
+const WINDOW_SECONDS = 10;
+const WINDOW_MS = WINDOW_SECONDS * 1000;
+const WINDOWS_PER_MINUTE = 60 / WINDOW_SECONDS;
+const POLL_INTERVAL_MS = WINDOW_MS;
+const WARMUP_INTERVAL_MS = 250;
+const SPEED_CHECK_MS = 100;
+const RETRY_DELAY_MS = 2000;
+const MAX_FAILS_BEFORE_ERROR = 5;
+const MIN_START_WINDOWS = 2;
+const LOCK_BLOCK_WINDOWS = 3 * WINDOWS_PER_MINUTE;
+const OUTLINE_SAMPLE_SECONDS = 60;
+const OUTLINE_SAMPLE_MINUTES = [12, 13, 14, 15];
+const MAX_WINDOWS = 180 * WINDOWS_PER_MINUTE;
+const EMPTY_WINDOWS_TO_FINISH = 5 * WINDOWS_PER_MINUTE;
+const NO_DATA_WINDOWS_LIMIT = 30 * WINDOWS_PER_MINUTE;
+const RESTORE_BATCH_SIZE = 6;
+const SESSION_KEY = 'raceBroadcastSession';
+const SESSION_SAVE_MS = 1000;
+const MAX_INTERPOLATION_GAP_MS = 6000;
+const MAX_SPEED_UNITS_PER_SEC = 1800;
+const MIN_LAP_DURATION_MS = 45_000;
+const MAX_LAP_DURATION_MS = 165_000;
+
+function isRaceCompleted(race: RaceResponse): boolean {
+    return String(race.importStatus ?? '').toUpperCase() === 'COMPLETED';
+}
+
+function isValidCoordinate(x: number, y: number): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        return false;
+    }
+    return !(Math.abs(x) < 1 && Math.abs(y) < 1);
+}
+
+function formatRaceDateOnly(value?: string): string {
+    if (!value) {
+        return '';
+    }
+    const tIndex = value.indexOf('T');
+    return tIndex > 0 ? value.substring(0, tIndex) : value.slice(0, 10);
+}
+
+function parseUtcLocalDateTime(value: string): number {
+    if (!value) {
+        return NaN;
+    }
+    const normalized = /[zZ]|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`;
+    return Date.parse(normalized);
+}
+
+function formatLocalDateTimeParam(epochMs: number): string {
+    return new Date(epochMs).toISOString().replace('Z', '');
+}
+
+function formatUtcClock(epochMs: number): string {
+    if (!Number.isFinite(epochMs)) {
+        return '--:--:--';
+    }
+    return new Date(epochMs).toISOString().substring(11, 19) + ' UTC';
+}
+
+function formatDuration(ms: number): string {
+    const safeMs = Math.max(0, Math.floor(ms));
+    const totalSeconds = Math.floor(safeMs / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+}
+
+function getDriverColor(driverNumber: number): string {
+    return DRIVER_COLORS[Math.abs(driverNumber) % DRIVER_COLORS.length];
+}
+
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (
+        0.5 *
+        (2 * p1 +
+            (-p0 + p2) * t +
+            (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+            (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+    );
+}
+
+function sanitizeDriverTrack(rawPoints: TelemetryPoint[]): TelemetryPoint[] {
+    if (rawPoints.length === 0) {
+        return [];
+    }
+    const sorted = [...rawPoints].sort((a, b) => a.timeMs - b.timeMs);
+    const cleaned: TelemetryPoint[] = [];
+
+    for (const pt of sorted) {
+        if (!isValidCoordinate(pt.x, pt.y)) {
+            continue;
+        }
+        if (cleaned.length === 0) {
+            cleaned.push(pt);
+            continue;
+        }
+        const prev = cleaned[cleaned.length - 1];
+        const dtSec = (pt.timeMs - prev.timeMs) / 1000;
+        if (dtSec <= 0) {
+            continue;
+        }
+        const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
+        if (dtSec < 15 && dist / dtSec > MAX_SPEED_UNITS_PER_SEC) {
+            continue;
+        }
+        cleaned.push(pt);
+    }
+
+    return cleaned;
+}
+
+function getLongestContiguousSegment(points: TelemetryPoint[]): TelemetryPoint[] {
+    if (points.length === 0) {
+        return [];
+    }
+    let bestStart = 0;
+    let bestLen = 1;
+    let currStart = 0;
+
+    for (let i = 1; i < points.length; i++) {
+        if (points[i].timeMs - points[i - 1].timeMs > MAX_INTERPOLATION_GAP_MS) {
+            const len = i - currStart;
+            if (len > bestLen) {
+                bestLen = len;
+                bestStart = currStart;
+            }
+            currStart = i;
+        }
+    }
+
+    const tailLen = points.length - currStart;
+    if (tailLen > bestLen) {
+        bestLen = tailLen;
+        bestStart = currStart;
+    }
+
+    return points.slice(bestStart, bestStart + bestLen);
+}
+
+function computeTrackDiagonal(points: TelemetryPoint[]): number {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of points) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+    }
+    return Math.hypot(maxX - minX, maxY - minY) || 1;
+}
+
+function extractSingleCleanLap(
+    buckets: Record<number, TelemetryPoint[]>,
+    skipInitialStandingAndFirstLap: boolean
+): ExtractedLap | null {
+    let bestClosedCandidate: { points: TelemetryPoint[]; distRatio: number } | null = null;
+    let bestOpenCandidate: TelemetryPoint[] = [];
+
+    for (const rawList of Object.values(buckets)) {
+        const cleaned = sanitizeDriverTrack(rawList);
+        const segment = getLongestContiguousSegment(cleaned);
+        if (segment.length < 25) {
+            continue;
+        }
+
+        let movingStartIdx = 0;
+        while (
+            movingStartIdx < segment.length - 15 &&
+            Math.hypot(
+                segment[movingStartIdx + 1].x - segment[movingStartIdx].x,
+                segment[movingStartIdx + 1].y - segment[movingStartIdx].y
+            ) < 4
+            ) {
+            movingStartIdx++;
+        }
+
+        const movingSegment = segment.slice(movingStartIdx);
+        if (movingSegment.length < 25) {
+            continue;
+        }
+
+        const totalMovingSpanMs =
+            movingSegment[movingSegment.length - 1].timeMs - movingSegment[0].timeMs;
+
+        const warmUpSkipMs = skipInitialStandingAndFirstLap
+            ? totalMovingSpanMs > 200_000
+                ? 95_000
+                : 15_000
+            : 12_000;
+
+        const firstTime = movingSegment[0].timeMs;
+        let anchorIdx = 0;
+        while (
+            anchorIdx < movingSegment.length - 20 &&
+            movingSegment[anchorIdx].timeMs - firstTime < warmUpSkipMs
+            ) {
+            anchorIdx++;
+        }
+
+        const diag = computeTrackDiagonal(movingSegment);
+        const closingThreshold = Math.min(diag * 0.035, 450);
+
+        const maxAnchorSearch = Math.min(movingSegment.length - 20, anchorIdx + 60);
+        for (let s = anchorIdx; s <= maxAnchorSearch; s += 5) {
+            const anchor = movingSegment[s];
+            let bestEndIdx = -1;
+            let bestDist = Infinity;
+
+            for (let i = s + 15; i < movingSegment.length; i++) {
+                const elapsed = movingSegment[i].timeMs - anchor.timeMs;
+                if (elapsed < MIN_LAP_DURATION_MS) {
+                    continue;
+                }
+                if (elapsed > MAX_LAP_DURATION_MS) {
+                    break;
+                }
+                const d = Math.hypot(movingSegment[i].x - anchor.x, movingSegment[i].y - anchor.y);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestEndIdx = i;
+                }
+            }
+
+            if (bestEndIdx !== -1 && bestDist <= closingThreshold) {
+                const lapSlice = movingSegment.slice(s, bestEndIdx + 1);
+                const distRatio = bestDist / diag;
+                if (
+                    !bestClosedCandidate ||
+                    distRatio < bestClosedCandidate.distRatio ||
+                    (Math.abs(distRatio - bestClosedCandidate.distRatio) < 0.005 &&
+                        lapSlice.length > bestClosedCandidate.points.length)
+                ) {
+                    bestClosedCandidate = { points: lapSlice, distRatio };
+                }
+            }
+        }
+
+        const openSlice = movingSegment.slice(
+            anchorIdx,
+            Math.min(movingSegment.length, anchorIdx + 600)
+        );
+        if (openSlice.length > bestOpenCandidate.length) {
+            bestOpenCandidate = openSlice;
+        }
+    }
+
+    if (bestClosedCandidate && bestClosedCandidate.points.length >= 25) {
+        return { points: bestClosedCandidate.points, isClosed: true };
+    }
+
+    if (bestOpenCandidate.length >= 25) {
+        return { points: bestOpenCandidate, isClosed: false };
+    }
+
+    return null;
+}
+
+function detectStartingGridPosition(
+    tracksByDriver: Record<number, TelemetryPoint[]>
+): StartFinishWorld | null {
+    const gridCars: Array<{ gx: number; gy: number; tx: number; ty: number }> = [];
+
+    for (const points of Object.values(tracksByDriver)) {
+        if (points.length < 8) {
+            continue;
+        }
+        const firstTime = points[0].timeMs;
+        const earlyPoints = points.filter((p) => p.timeMs - firstTime <= 360_000);
+        if (earlyPoints.length < 6) {
+            continue;
+        }
+
+        for (let i = 1; i < earlyPoints.length - 3; i++) {
+            const prev = earlyPoints[i - 1];
+            const curr = earlyPoints[i];
+            const dtWait = (curr.timeMs - prev.timeMs) / 1000;
+            const moveWait = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+
+            if (dtWait > 0 && moveWait / dtWait < 25) {
+                let launched = false;
+                for (let j = i + 1; j < earlyPoints.length; j++) {
+                    const dtLaunch = (earlyPoints[j].timeMs - curr.timeMs) / 1000;
+                    if (dtLaunch < 2.5) {
+                        continue;
+                    }
+                    if (dtLaunch > 7) {
+                        break;
+                    }
+                    const launchDist = Math.hypot(
+                        earlyPoints[j].x - curr.x,
+                        earlyPoints[j].y - curr.y
+                    );
+                    if (launchDist > 120) {
+                        gridCars.push({
+                            gx: curr.x,
+                            gy: curr.y,
+                            tx: (earlyPoints[j].x - curr.x) / launchDist,
+                            ty: (earlyPoints[j].y - curr.y) / launchDist,
+                        });
+                        launched = true;
+                        break;
+                    }
+                }
+                if (launched) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (gridCars.length < 3) {
+        return null;
+    }
+
+    let sumTx = 0;
+    let sumTy = 0;
+    for (const car of gridCars) {
+        sumTx += car.tx;
+        sumTy += car.ty;
+    }
+    const dirLen = Math.hypot(sumTx, sumTy);
+    if (dirLen < 0.5) {
+        return null;
+    }
+    const tx = sumTx / dirLen;
+    const ty = sumTy / dirLen;
+
+    let bestProj = -Infinity;
+    let poleCar = gridCars[0];
+    for (const car of gridCars) {
+        const proj = car.gx * tx + car.gy * ty;
+        if (proj > bestProj) {
+            bestProj = proj;
+            poleCar = car;
+        }
+    }
+
+    return {
+        x: poleCar.gx + tx * 100,
+        y: poleCar.gy + ty * 100,
+        tx,
+        ty,
+    };
+}
+
+function snapStartFinishToOutline(
+    outline: TelemetryPoint[],
+    gridAnchor: StartFinishWorld | null
+): StartFinishWorld | null {
+    if (outline.length < 6) {
+        return null;
+    }
+
+    if (!gridAnchor) {
+        const p0 = outline[0];
+        const pAhead = outline[Math.min(outline.length - 1, 3)];
+        const dx = pAhead.x - p0.x;
+        const dy = pAhead.y - p0.y;
+        const len = Math.hypot(dx, dy) || 1;
+        return { x: p0.x, y: p0.y, tx: dx / len, ty: dy / len };
+    }
+
+    let bestIdx = 0;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < outline.length; i++) {
+        const pt = outline[i];
+        const next = outline[(i + 1) % outline.length];
+        const segDx = next.x - pt.x;
+        const segDy = next.y - pt.y;
+        const segLen = Math.hypot(segDx, segDy) || 1;
+        const segTx = segDx / segLen;
+        const segTy = segDy / segLen;
+
+        const alignment = segTx * gridAnchor.tx + segTy * gridAnchor.ty;
+        if (alignment < 0.5) {
+            continue;
+        }
+
+        const dist = Math.hypot(pt.x - gridAnchor.x, pt.y - gridAnchor.y);
+        if (dist < bestScore) {
+            bestScore = dist;
+            bestIdx = i;
+        }
+    }
+
+    const p0 = outline[bestIdx];
+    const pAhead = outline[(bestIdx + 2) % outline.length];
+    const dx = pAhead.x - p0.x;
+    const dy = pAhead.y - p0.y;
+    const len = Math.hypot(dx, dy) || 1;
+
+    return {
+        x: p0.x,
+        y: p0.y,
+        tx: dx / len,
+        ty: dy / len,
+    };
+}
+
+function buildTrackPath(
+    lapPoints: TelemetryPoint[],
+    toPixel: (x: number, y: number) => { px: number; py: number }
+): string {
+    if (lapPoints.length < 10) {
+        return '';
+    }
+
+    const diag = computeTrackDiagonal(lapPoints);
+    const closingThreshold = Math.min(diag * 0.035, 450);
+
+    const first = lapPoints[0];
+    const last = lapPoints[lapPoints.length - 1];
+    const closingDistance = Math.hypot(last.x - first.x, last.y - first.y);
+    const isClosedLoop = closingDistance <= closingThreshold;
+
+    const step = Math.max(1, Math.floor(lapPoints.length / 450));
+    const commands: string[] = [];
+
+    for (let i = 0; i < lapPoints.length; i += step) {
+        const { px, py } = toPixel(lapPoints[i].x, lapPoints[i].y);
+        commands.push(`${commands.length === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
+    }
+
+    if (isClosedLoop && commands.length > 2) {
+        commands.push('Z');
+    }
+
+    return commands.join(' ');
+}
+
+type RawTelemetry = Awaited<ReturnType<typeof api.getTelemetryPoints>>;
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function addToBuckets(
+    buckets: Record<number, TelemetryPoint[]>,
+    chunk: RawTelemetry,
+    touched?: Set<number>
+): void {
+    for (const item of chunk) {
+        if (!isValidCoordinate(item.x, item.y)) {
+            continue;
+        }
+        const timeMs = parseUtcLocalDateTime(item.timestamp);
+        if (!Number.isFinite(timeMs)) {
+            continue;
+        }
+        (buckets[item.driverNumber] ??= []).push({
+            driverNumber: item.driverNumber,
+            x: item.x,
+            y: item.y,
+            timestamp: item.timestamp,
+            timeMs,
+        });
+        touched?.add(item.driverNumber);
+    }
+}
+
+interface RaceSession {
+    raceId: string;
+    playbackMs: number;
+    speed: number;
+    isPlaying: boolean;
+    loadedWindows: number;
+}
+
+let isSessionLocked = false;
+
+function readRaceSession(): RaceSession | null {
+    try {
+        const raw = window.localStorage.getItem(SESSION_KEY);
+        return raw ? (JSON.parse(raw) as RaceSession) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeRaceSession(session: RaceSession): void {
+    if (isSessionLocked) {
+        return;
+    }
+    try {
+        window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    } catch {
+        return;
+    }
+}
+
+function removeRaceSession(): void {
+    try {
+        window.localStorage.removeItem(SESSION_KEY);
+    } catch {
+        return;
+    }
+}
+
+export function clearRaceStreamSession(): void {
+    isSessionLocked = true;
+    removeRaceSession();
+}
+
+export function RaceBroadcastView({
+                                      races,
+                                      selectedRaceId,
+                                      onSelectRace,
+                                      drivers,
+                                      loadingRaces,
+                                      loadingDrivers,
+                                      attachedCars,
+                                  }: RaceBroadcastViewProps) {
+    const visibleRaces = useMemo(
+        () => races.filter(isRaceCompleted),
+        [races]
+    );
+
+    const selectedRace = visibleRaces.find((r) => r.raceId === selectedRaceId) ?? null;
+    const readySelectedRaceId = selectedRace?.raceId ?? '';
+
+    const [loadState, setLoadState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
+    const [loadProgressText, setLoadProgressText] = useState('');
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [isStreamComplete, setIsStreamComplete] = useState(false);
+
+    const [pointsByDriver, setPointsByDriver] = useState<Record<number, TelemetryPoint[]>>({});
+    const [outlinePoints, setOutlinePoints] = useState<TelemetryPoint[]>([]);
+    const [gridAnchorWorld, setGridAnchorWorld] = useState<StartFinishWorld | null>(null);
+    const [raceTimeRange, setRaceTimeRange] = useState<{ startMs: number; endMs: number } | null>(null);
+
+    const [isPlaying, setIsPlaying] = useState(false);
+    const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+    const [playbackMs, setPlaybackMs] = useState<number>(0);
+
+    const [selectedModalDriverNumber, setSelectedModalDriverNumber] = useState<number | null>(null);
+    const [showStandingsModal, setShowStandingsModal] = useState(false);
+    const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 960, height: 540 });
+
+    const stageRef = useRef<HTMLDivElement | null>(null);
+    const streamControllerRef = useRef<{ raceId: string; cancelled: boolean }>({ raceId: '', cancelled: true });
+    const playbackSpeedRef = useRef(1);
+    playbackSpeedRef.current = playbackSpeed;
+    const [streamRaceId, setStreamRaceId] = useState('');
+    const [initialSession] = useState(readRaceSession);
+    const hasRestoredRaceRef = useRef(false);
+    const loadedWindowsRef = useRef(0);
+    const sessionRef = useRef<Omit<RaceSession, 'loadedWindows'> | null>(null);
+    sessionRef.current =
+        loadState === 'ready' && streamRaceId !== '' && streamRaceId === readySelectedRaceId
+            ? { raceId: streamRaceId, playbackMs, speed: playbackSpeed, isPlaying }
+            : null;
+
+    useEffect(() => {
+        isSessionLocked = false;
+        const save = () => {
+            if (sessionRef.current) {
+                writeRaceSession({ ...sessionRef.current, loadedWindows: loadedWindowsRef.current });
+            }
+        };
+        const timerId = window.setInterval(save, SESSION_SAVE_MS);
+        window.addEventListener('pagehide', save);
+        return () => {
+            save();
+            window.clearInterval(timerId);
+            window.removeEventListener('pagehide', save);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (hasRestoredRaceRef.current || visibleRaces.length === 0) {
+            return;
+        }
+        hasRestoredRaceRef.current = true;
+        const savedRaceId = initialSession?.raceId;
+        if (savedRaceId && savedRaceId !== selectedRaceId && visibleRaces.some((r) => r.raceId === savedRaceId)) {
+            onSelectRace(savedRaceId);
+        }
+    }, [visibleRaces, selectedRaceId, onSelectRace, initialSession]);
+
+    useEffect(() => {
+        const element = stageRef.current;
+        if (!element) {
+            return;
+        }
+        const updateSize = () => {
+            const rect = element.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                setStageSize({ width: rect.width, height: rect.height });
+            }
+        };
+        updateSize();
+        const observer = new ResizeObserver(updateSize);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [loadState, readySelectedRaceId]);
+
+    const raceDateStartMs = useMemo(() => {
+        if (!selectedRace?.raceDate) {
+            return null;
+        }
+        const parsed = parseUtcLocalDateTime(selectedRace.raceDate);
+        return Number.isFinite(parsed) ? parsed : null;
+    }, [selectedRace?.raceDate]);
+
+    const startRaceTelemetryStream = useCallback(async (raceId: string, baseStartMs: number) => {
+        streamControllerRef.current.cancelled = true;
+        const controller = { raceId, cancelled: false };
+        streamControllerRef.current = controller;
+
+        const savedSession = readRaceSession();
+        const resume = savedSession?.raceId === raceId ? savedSession : null;
+        const resumeWindows = resume ? Math.min(resume.loadedWindows, MAX_WINDOWS) : 0;
+        loadedWindowsRef.current = 0;
+        setStreamRaceId(raceId);
+        if (resume) {
+            setPlaybackSpeed(resume.speed);
+        }
+
+        setLoadState('loading');
+        setLoadError(null);
+        setLoadProgressText('Waiting for race telemetry...');
+        setIsStreamComplete(false);
+        setIsPlaying(false);
+        setPointsByDriver({});
+        setOutlinePoints([]);
+        setGridAnchorWorld(null);
+        setRaceTimeRange(null);
+        setSelectedModalDriverNumber(null);
+        setShowStandingsModal(false);
+
+        const rawBucketByDriver: Record<number, TelemetryPoint[]> = {};
+        const sanitizedByDriver: Record<number, TelemetryPoint[]> = {};
+        const touchedDrivers = new Set<number>();
+
+        let globalMinMs = Infinity;
+        let globalMaxMs = -Infinity;
+        let playbackStarted = false;
+        let hasLockedOutline = false;
+        let hasLockedGridAnchor = false;
+
+        try {
+            const [driversPage, ...outlineChunks] = await Promise.all([
+                api.getRaceDrivers(raceId, 0, 50),
+                ...OUTLINE_SAMPLE_MINUTES.map((minute) =>
+                    api
+                        .getTelemetryPoints(
+                            raceId,
+                            formatLocalDateTimeParam(baseStartMs + minute * OUTLINE_SAMPLE_SECONDS * 1000),
+                            OUTLINE_SAMPLE_SECONDS
+                        )
+                        .catch((): RawTelemetry => [])
+                ),
+            ]);
+
+            if (controller.cancelled) {
+                return;
+            }
+
+            const expectedDriverCount = driversPage.content.length;
+            if (expectedDriverCount === 0) {
+                setLoadState('empty');
+                return;
+            }
+            const minRequiredDrivers = Math.max(1, expectedDriverCount - 2);
+
+            const outlineBuckets: Record<number, TelemetryPoint[]> = {};
+            outlineChunks.forEach((chunk) => addToBuckets(outlineBuckets, chunk));
+
+            const sampledLap = extractSingleCleanLap(outlineBuckets, false);
+            if (sampledLap && sampledLap.isClosed) {
+                hasLockedOutline = true;
+                setOutlinePoints(sampledLap.points);
+            }
+
+            let nextWindow = 0;
+            let nonEmptyWindows = 0;
+            let emptyStreak = 0;
+            let failures = 0;
+            let lastPollAt = 0;
+            let reachedEnd = false;
+
+            while (!controller.cancelled && !reachedEnd) {
+                const batchSize =
+                    nextWindow < resumeWindows ? Math.min(RESTORE_BATCH_SIZE, resumeWindows - nextWindow) : 1;
+                let chunks: RawTelemetry[];
+                try {
+                    chunks = await Promise.all(
+                        Array.from({ length: batchSize }, (_, i) =>
+                            api.getTelemetryPoints(
+                                raceId,
+                                formatLocalDateTimeParam(baseStartMs + (nextWindow + i) * WINDOW_MS),
+                                WINDOW_SECONDS
+                            )
+                        )
+                    );
+                    failures = 0;
+                } catch (err) {
+                    failures += 1;
+                    if (!playbackStarted && failures >= MAX_FAILS_BEFORE_ERROR) {
+                        throw err;
+                    }
+                    await sleep(RETRY_DELAY_MS);
+                    continue;
+                }
+
+                if (controller.cancelled) {
+                    return;
+                }
+
+                for (const chunk of chunks) {
+                    if (chunk.length === 0) {
+                        emptyStreak += 1;
+                    } else {
+                        emptyStreak = 0;
+                        nonEmptyWindows += 1;
+                        addToBuckets(rawBucketByDriver, chunk, touchedDrivers);
+                    }
+                }
+
+                nextWindow += batchSize;
+                loadedWindowsRef.current = nextWindow;
+                reachedEnd =
+                    nextWindow >= MAX_WINDOWS ||
+                    (nonEmptyWindows > 0
+                        ? emptyStreak >= EMPTY_WINDOWS_TO_FINISH
+                        : nextWindow >= NO_DATA_WINDOWS_LIMIT);
+
+                const canLock = nextWindow % LOCK_BLOCK_WINDOWS === 0 || reachedEnd;
+
+                const isRestoring = nextWindow < resumeWindows && !reachedEnd;
+                if (isRestoring) {
+                    setLoadProgressText(
+                        `Restoring broadcast (${Math.round((nextWindow / resumeWindows) * 100)}%)...`
+                    );
+                    if (!canLock) {
+                        continue;
+                    }
+                }
+
+                for (const driverNum of touchedDrivers) {
+                    const cleaned = sanitizeDriverTrack(rawBucketByDriver[driverNum]);
+                    if (cleaned.length > 0) {
+                        sanitizedByDriver[driverNum] = cleaned;
+                        globalMinMs = Math.min(globalMinMs, cleaned[0].timeMs);
+                        globalMaxMs = Math.max(globalMaxMs, cleaned[cleaned.length - 1].timeMs);
+                    }
+                }
+
+                if (!hasLockedOutline) {
+                    const fallbackLap = extractSingleCleanLap(sanitizedByDriver, true);
+                    if (fallbackLap) {
+                        hasLockedOutline = fallbackLap.isClosed && canLock;
+                        setOutlinePoints(fallbackLap.points);
+                    }
+                }
+
+                if (!hasLockedGridAnchor) {
+                    const detectedGrid = detectStartingGridPosition(sanitizedByDriver);
+                    if (detectedGrid) {
+                        hasLockedGridAnchor = canLock;
+                        setGridAnchorWorld(detectedGrid);
+                    }
+                }
+
+                if (touchedDrivers.size > 0) {
+                    touchedDrivers.clear();
+                    setPointsByDriver({ ...sanitizedByDriver });
+                    if (globalMaxMs > globalMinMs) {
+                        setRaceTimeRange({ startMs: globalMinMs, endMs: globalMaxMs });
+                    }
+                }
+
+                if (!playbackStarted && !isRestoring) {
+                    const loadedDrivers = Object.keys(sanitizedByDriver).length;
+                    setLoadProgressText(
+                        `Waiting for race telemetry (${loadedDrivers}/${expectedDriverCount} drivers)...`
+                    );
+
+                    const hasEnoughData =
+                        (nonEmptyWindows >= MIN_START_WINDOWS && loadedDrivers >= minRequiredDrivers) ||
+                        nonEmptyWindows >= LOCK_BLOCK_WINDOWS ||
+                        reachedEnd;
+
+                    if (hasEnoughData && globalMaxMs > globalMinMs) {
+                        playbackStarted = true;
+                        lastPollAt = Date.now();
+                        setPlaybackMs(
+                            resume
+                                ? Math.min(globalMaxMs, Math.max(globalMinMs, resume.playbackMs))
+                                : globalMinMs
+                        );
+                        setLoadState('ready');
+                        setIsPlaying(resume ? resume.isPlaying : true);
+                    }
+                }
+
+                if (!reachedEnd) {
+                    if (playbackStarted) {
+                        const getDelay = () =>
+                            lastPollAt + POLL_INTERVAL_MS / playbackSpeedRef.current - Date.now();
+                        while (!controller.cancelled && getDelay() > 0) {
+                            await sleep(Math.min(getDelay(), SPEED_CHECK_MS));
+                        }
+                        lastPollAt = Math.max(
+                            lastPollAt + POLL_INTERVAL_MS / playbackSpeedRef.current,
+                            Date.now() - POLL_INTERVAL_MS
+                        );
+                    } else if (!isRestoring) {
+                        await sleep(WARMUP_INTERVAL_MS);
+                    }
+                }
+            }
+
+            if (controller.cancelled) {
+                return;
+            }
+
+            setIsStreamComplete(true);
+
+            if (!playbackStarted) {
+                setLoadState('empty');
+            }
+        } catch (err) {
+            if (controller.cancelled) {
+                return;
+            }
+            if (!playbackStarted) {
+                setLoadState('error');
+                setLoadError(err instanceof ApiError ? err.message : 'Failed to stream race telemetry.');
+            } else {
+                console.error(err);
+                setIsStreamComplete(true);
+            }
+        }
+    }, []);
+
+    useEffect(() => {
+        if (readySelectedRaceId && raceDateStartMs !== null) {
+            void startRaceTelemetryStream(readySelectedRaceId, raceDateStartMs);
+        } else {
+            streamControllerRef.current.cancelled = true;
+            setLoadState('idle');
+            setPointsByDriver({});
+            setOutlinePoints([]);
+            setGridAnchorWorld(null);
+            setRaceTimeRange(null);
+            setIsPlaying(false);
+            setIsStreamComplete(false);
+            setShowStandingsModal(false);
+        }
+
+        return () => {
+            streamControllerRef.current.cancelled = true;
+        };
+    }, [readySelectedRaceId, raceDateStartMs, startRaceTelemetryStream]);
+
+    const isBufferingAhead =
+        loadState === 'ready' &&
+        !isStreamComplete &&
+        raceTimeRange !== null &&
+        playbackMs >= raceTimeRange.endMs - 250;
+
+    useEffect(() => {
+        if (loadState !== 'ready' || !isPlaying || !raceTimeRange) {
+            return;
+        }
+
+        let frameId = 0;
+        let lastFrameTime = performance.now();
+
+        const tick = (now: number) => {
+            const elapsed = now - lastFrameTime;
+            if (elapsed >= 32) {
+                const deltaMs = Math.min(elapsed, 120);
+                lastFrameTime = now;
+                setPlaybackMs((prev) => {
+                    if (!isStreamComplete && prev >= raceTimeRange.endMs - 250) {
+                        return prev;
+                    }
+                    const next = prev + deltaMs * playbackSpeed;
+                    if (next >= raceTimeRange.endMs) {
+                        if (isStreamComplete) {
+                            setIsPlaying(false);
+                        }
+                        return raceTimeRange.endMs;
+                    }
+                    return next;
+                });
+            }
+            frameId = requestAnimationFrame(tick);
+        };
+
+        frameId = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(frameId);
+    }, [loadState, isPlaying, playbackSpeed, raceTimeRange, isStreamComplete]);
+
+    const isRaceFinished =
+        loadState === 'ready' &&
+        isStreamComplete &&
+        raceTimeRange !== null &&
+        playbackMs >= raceTimeRange.endMs - 100;
+
+    useEffect(() => {
+        if (isRaceFinished) {
+            setShowStandingsModal(true);
+        }
+    }, [isRaceFinished]);
+
+    const bounds = useMemo(() => {
+        if (outlinePoints.length < 10) {
+            return null;
+        }
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+
+        for (const pt of outlinePoints) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.y > maxY) maxY = pt.y;
+        }
+
+        if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+            return null;
+        }
+
+        return {
+            minX,
+            maxX,
+            minY,
+            maxY,
+            spanX: Math.max(maxX - minX, 1),
+            spanY: Math.max(maxY - minY, 1),
+        };
+    }, [outlinePoints]);
+
+    const projection = useMemo(() => {
+        if (!bounds) {
+            return null;
+        }
+        const isCompact = stageSize.width < 600;
+        const padX = isCompact ? 24 : Math.max(48, stageSize.width * 0.08);
+        const padY = isCompact ? 28 : Math.max(48, stageSize.height * 0.1);
+        const usableW = Math.max(100, stageSize.width - padX * 2);
+        const usableH = Math.max(100, stageSize.height - padY * 2);
+
+        const scale = Math.min(usableW / bounds.spanX, usableH / bounds.spanY);
+        const drawnW = bounds.spanX * scale;
+        const drawnH = bounds.spanY * scale;
+        const offsetX = (stageSize.width - drawnW) / 2;
+        const offsetY = (stageSize.height - drawnH) / 2;
+
+        return {
+            scale,
+            toPixel(x: number, y: number): { px: number; py: number } {
+                return {
+                    px: offsetX + (x - bounds.minX) * scale,
+                    py: offsetY + (bounds.maxY - y) * scale,
+                };
+            },
+        };
+    }, [bounds, stageSize]);
+
+    const startFinishWorld = useMemo<StartFinishWorld | null>(() => {
+        return snapStartFinishToOutline(outlinePoints, gridAnchorWorld);
+    }, [outlinePoints, gridAnchorWorld]);
+
+    const circuitPaths = useMemo(() => {
+        if (!projection || outlinePoints.length < 10) {
+            return {
+                mainLoop: '',
+                startFinish: null as null | {
+                    x1: number;
+                    y1: number;
+                    x2: number;
+                    y2: number;
+                },
+            };
+        }
+
+        const mainLoop = buildTrackPath(outlinePoints, projection.toPixel);
+
+        let startFinish = null;
+        if (startFinishWorld) {
+            const center = projection.toPixel(startFinishWorld.x, startFinishWorld.y);
+            const ahead = projection.toPixel(
+                startFinishWorld.x + startFinishWorld.tx * 200,
+                startFinishWorld.y + startFinishWorld.ty * 200
+            );
+            const pdx = ahead.px - center.px;
+            const pdy = ahead.py - center.py;
+            const pLen = Math.hypot(pdx, pdy) || 1;
+            const nx = -(pdy / pLen);
+            const ny = pdx / pLen;
+
+            const halfTrackWidth = 14;
+            startFinish = {
+                x1: center.px - nx * halfTrackWidth,
+                y1: center.py - ny * halfTrackWidth,
+                x2: center.px + nx * halfTrackWidth,
+                y2: center.py + ny * halfTrackWidth,
+            };
+        }
+
+        return { mainLoop, startFinish };
+    }, [projection, outlinePoints, startFinishWorld]);
+
+    const staticTrackLayer = useMemo(() => {
+        if (!circuitPaths.mainLoop) {
+            return null;
+        }
+        return (
+            <g pointerEvents="none">
+                <path
+                    d={circuitPaths.mainLoop}
+                    fill="none"
+                    stroke="rgba(225, 6, 0, 0.55)"
+                    strokeWidth={26}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+                <path
+                    d={circuitPaths.mainLoop}
+                    fill="none"
+                    stroke="#1e293b"
+                    strokeWidth={22}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+                <path
+                    d={circuitPaths.mainLoop}
+                    fill="none"
+                    stroke="rgba(148, 163, 184, 0.35)"
+                    strokeWidth={1.5}
+                    strokeDasharray="6 6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+                {circuitPaths.startFinish && (
+                    <g>
+                        <line
+                            x1={circuitPaths.startFinish.x1}
+                            y1={circuitPaths.startFinish.y1}
+                            x2={circuitPaths.startFinish.x2}
+                            y2={circuitPaths.startFinish.y2}
+                            stroke="#ffffff"
+                            strokeWidth={5}
+                            strokeLinecap="butt"
+                        />
+                        <line
+                            x1={circuitPaths.startFinish.x1}
+                            y1={circuitPaths.startFinish.y1}
+                            x2={circuitPaths.startFinish.x2}
+                            y2={circuitPaths.startFinish.y2}
+                            stroke="#0f172a"
+                            strokeWidth={5}
+                            strokeDasharray="3.2 3.2"
+                            strokeLinecap="butt"
+                        />
+                    </g>
+                )}
+            </g>
+        );
+    }, [circuitPaths]);
+
+    const livePositions = useMemo<DriverLivePosition[]>(() => {
+        if (loadState !== 'ready' || !raceTimeRange) {
+            return [];
+        }
+
+        const positions: DriverLivePosition[] = [];
+        for (const [key, list] of Object.entries(pointsByDriver)) {
+            if (list.length === 0) {
+                continue;
+            }
+            const driverNumber = Number(key);
+
+            if (playbackMs <= list[0].timeMs) {
+                positions.push({
+                    driverNumber,
+                    x: list[0].x,
+                    y: list[0].y,
+                    timestamp: list[0].timestamp,
+                    inactive: playbackMs < list[0].timeMs - MAX_INTERPOLATION_GAP_MS,
+                });
+                continue;
+            }
+
+            const lastIdx = list.length - 1;
+            if (playbackMs >= list[lastIdx].timeMs) {
+                positions.push({
+                    driverNumber,
+                    x: list[lastIdx].x,
+                    y: list[lastIdx].y,
+                    timestamp: list[lastIdx].timestamp,
+                    inactive: playbackMs > list[lastIdx].timeMs + MAX_INTERPOLATION_GAP_MS,
+                });
+                continue;
+            }
+
+            let lo = 0;
+            let hi = lastIdx;
+            while (lo <= hi) {
+                const mid = (lo + hi) >> 1;
+                if (list[mid].timeMs <= playbackMs) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+
+            const i1 = Math.max(0, hi);
+            const i2 = Math.min(lastIdx, lo);
+            const p1 = list[i1];
+            const p2 = list[i2];
+            const gap = p2.timeMs - p1.timeMs;
+
+            if (gap > 0 && gap <= MAX_INTERPOLATION_GAP_MS) {
+                const t = (playbackMs - p1.timeMs) / gap;
+                const p0 = list[Math.max(0, i1 - 1)];
+                const p3 = list[Math.min(lastIdx, i2 + 1)];
+
+                const canSpline =
+                    p1.timeMs - p0.timeMs <= MAX_INTERPOLATION_GAP_MS &&
+                    p3.timeMs - p2.timeMs <= MAX_INTERPOLATION_GAP_MS;
+
+                const x = canSpline
+                    ? catmullRom(p0.x, p1.x, p2.x, p3.x, t)
+                    : p1.x + (p2.x - p1.x) * t;
+                const y = canSpline
+                    ? catmullRom(p0.y, p1.y, p2.y, p3.y, t)
+                    : p1.y + (p2.y - p1.y) * t;
+
+                positions.push({
+                    driverNumber,
+                    x,
+                    y,
+                    timestamp: p1.timestamp,
+                    inactive: false,
+                });
+            } else {
+                positions.push({
+                    driverNumber,
+                    x: p1.x,
+                    y: p1.y,
+                    timestamp: p1.timestamp,
+                    inactive: true,
+                });
+            }
+        }
+
+        return positions.sort((a, b) => a.driverNumber - b.driverNumber);
+    }, [loadState, raceTimeRange, playbackMs, pointsByDriver]);
+
+    const driversByNumber = useMemo(() => {
+        const map = new Map<number, ExtendedDriver>();
+        for (const d of drivers as ExtendedDriver[]) {
+            map.set(Number(d.driverNumber), d);
+        }
+        return map;
+    }, [drivers]);
+
+    const finalStandings = useMemo<DriverStandingRow[]>(() => {
+        if (!raceTimeRange) {
+            return [];
+        }
+
+        const raceDuration = raceTimeRange.endMs - raceTimeRange.startMs;
+
+        const rawRows = Object.entries(pointsByDriver)
+            .filter(([, list]) => list.length > 0)
+            .map(([key, list]) => {
+                const driverNumber = Number(key);
+                const info = driversByNumber.get(driverNumber);
+                const car = attachedCars[driverNumber] as ExtendedAttachedCar | undefined;
+
+                let totalDistance = 0;
+                let lastMovingTimeMs = list[0].timeMs;
+                const crossings: number[] = [];
+
+                for (let i = 1; i < list.length; i++) {
+                    const prev = list[i - 1];
+                    const curr = list[i];
+                    const segDist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+                    if (segDist > 2) {
+                        totalDistance += segDist;
+                        lastMovingTimeMs = curr.timeMs;
+                    }
+
+                    if (startFinishWorld) {
+                        const prevProj =
+                            (prev.x - startFinishWorld.x) * startFinishWorld.tx +
+                            (prev.y - startFinishWorld.y) * startFinishWorld.ty;
+                        const currProj =
+                            (curr.x - startFinishWorld.x) * startFinishWorld.tx +
+                            (curr.y - startFinishWorld.y) * startFinishWorld.ty;
+                        const lat = Math.abs(
+                            -(curr.x - startFinishWorld.x) * startFinishWorld.ty +
+                            (curr.y - startFinishWorld.y) * startFinishWorld.tx
+                        );
+
+                        if (prevProj < 0 && currProj >= 0 && lat < 1200) {
+                            const denom = currProj - prevProj || 1;
+                            const alpha = Math.max(0, Math.min(1, -prevProj / denom));
+                            const crossMs = prev.timeMs + alpha * (curr.timeMs - prev.timeMs);
+                            if (
+                                crossings.length === 0 ||
+                                crossMs - crossings[crossings.length - 1] >= 40_000
+                            ) {
+                                crossings.push(crossMs);
+                            }
+                        }
+                    }
+                }
+
+                const lapsCompleted = Math.max(0, crossings.length - 1);
+                const finishTimeMs =
+                    crossings.length > 0 ? crossings[crossings.length - 1] : lastMovingTimeMs;
+
+                return {
+                    driverNumber,
+                    fullName: info?.fullName ?? `Driver #${driverNumber}`,
+                    teamName: car?.team ?? info?.teamName ?? null,
+                    lapsCompleted,
+                    finishTimeMs,
+                    totalDistance,
+                    lastMovingTimeMs,
+                };
+            });
+
+        if (rawRows.length === 0) {
+            return [];
+        }
+
+        const maxLaps = Math.max(...rawRows.map((r) => r.lapsCompleted));
+        const useLaps = maxLaps >= 2;
+
+        rawRows.sort((a, b) => {
+            if (useLaps && b.lapsCompleted !== a.lapsCompleted) {
+                return b.lapsCompleted - a.lapsCompleted;
+            }
+            if (useLaps && a.finishTimeMs !== b.finishTimeMs) {
+                return a.finishTimeMs - b.finishTimeMs;
+            }
+            return b.totalDistance - a.totalDistance;
+        });
+
+        const leader = rawRows[0];
+
+        return rawRows.map((row, idx) => {
+            const dnf =
+                raceDuration > 600_000 &&
+                row.lastMovingTimeMs < raceTimeRange.endMs - 180_000 &&
+                (!useLaps || row.lapsCompleted < maxLaps);
+
+            let gapLabel = 'Leader';
+            if (idx === 0) {
+                gapLabel = useLaps ? `Leader (${row.lapsCompleted} laps)` : 'Leader';
+            } else if (dnf) {
+                gapLabel = useLaps ? `DNF (${row.lapsCompleted} laps)` : 'DNF';
+            } else if (useLaps && row.lapsCompleted < maxLaps) {
+                const diff = maxLaps - row.lapsCompleted;
+                gapLabel = `+${diff} ${diff === 1 ? 'lap' : 'laps'}`;
+            } else if (useLaps) {
+                const gapSec = Math.max(0, (row.finishTimeMs - leader.finishTimeMs) / 1000);
+                gapLabel = `+${gapSec.toFixed(1)}s`;
+            } else {
+                const pct =
+                    leader.totalDistance > 0
+                        ? Math.round((row.totalDistance / leader.totalDistance) * 100)
+                        : 100;
+                gapLabel = `${pct}% distance`;
+            }
+
+            return {
+                position: idx + 1,
+                driverNumber: row.driverNumber,
+                fullName: row.fullName,
+                teamName: row.teamName,
+                lapsCompleted: row.lapsCompleted,
+                finishTimeMs: row.finishTimeMs,
+                totalDistance: row.totalDistance,
+                dnf,
+                gapLabel,
+            };
+        });
+    }, [raceTimeRange, pointsByDriver, driversByNumber, attachedCars, startFinishWorld]);
+
+    const elapsedMs = raceTimeRange ? Math.max(0, playbackMs - raceTimeRange.startMs) : 0;
+
+    const modalDriver =
+        selectedModalDriverNumber !== null
+            ? driversByNumber.get(selectedModalDriverNumber) ?? null
+            : null;
+    const modalCar =
+        selectedModalDriverNumber !== null
+            ? (attachedCars[selectedModalDriverNumber] as ExtendedAttachedCar | undefined)
+            : undefined;
+    const modalLivePos =
+        selectedModalDriverNumber !== null
+            ? livePositions.find((p) => p.driverNumber === selectedModalDriverNumber) ?? null
+            : null;
+
+    return (
+        <section className="card">
+            <div className="viewer-header">
+                <div>
+                    <h2>Race view</h2>
+                    <p className="dim">Select a Grand Prix from the list to start the broadcast</p>
+                </div>
+
+                <div className="race-selector" style={{ maxWidth: '100%' }}>
+                    <select
+                        value={selectedRace ? selectedRace.raceId : ''}
+                        onChange={(e) => {
+                            if (!e.target.value) {
+                                removeRaceSession();
+                            }
+                            onSelectRace(e.target.value);
+                        }}
+                        disabled={loadingRaces}
+                        style={{ width: '100%', maxWidth: '100%' }}
+                    >
+                        <option value="">
+                            {loadingRaces ? 'Loading races list...' : '-- Select race --'}
+                        </option>
+                        {visibleRaces.map((race) => (
+                            <option key={race.raceId} value={race.raceId}>
+                                {race.raceName} ({formatRaceDateOnly(race.raceDate)})
+                            </option>
+                        ))}
+                    </select>
+                </div>
+            </div>
+
+            {!selectedRace ? (
+                <div className="fallback-canvas empty-stage">
+                    <div className="fallback-grid-overlay" />
+                    <div className="fallback-content">
+                        <div className="standby-pulse" />
+                        <h3>No race selected</h3>
+                        <p>Select a Grand Prix from the dropdown list above to open the broadcast window</p>
+                    </div>
+                </div>
+            ) : loadState === 'loading' ? (
+                <div className="fallback-canvas empty-stage" style={{ minHeight: 'clamp(280px, 50vh, 460px)' }}>
+                    <div className="fallback-grid-overlay" />
+                    <div className="fallback-content" style={{ maxWidth: '460px', width: '100%' }}>
+                        <div className="standby-pulse" />
+                        <h3>Buffering race stream...</h3>
+                        <p className="dim">{loadProgressText}</p>
+                    </div>
+                </div>
+            ) : loadState === 'error' || loadState === 'empty' ? (
+                <div className="fallback-canvas empty-stage" style={{ minHeight: 'clamp(260px, 45vh, 420px)' }}>
+                    <div className="fallback-grid-overlay" />
+                    <div className="fallback-content">
+                        <h3>{loadState === 'error' ? 'Telemetry stream error' : 'No telemetry available'}</h3>
+                        <p className="dim">
+                            {loadError ??
+                                'Telemetry points for this race are still importing or unavailable'}
+                        </p>
+                        {raceDateStartMs !== null && (
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                style={{ marginTop: '0.75rem' }}
+                                onClick={() => void startRaceTelemetryStream(selectedRace.raceId, raceDateStartMs)}
+                            >
+                                Retry Stream
+                            </button>
+                        )}
+                    </div>
+                </div>
+            ) : (
+                <div className="stage-stack">
+                    <div
+                        style={{
+                            borderRadius: '12px',
+                            overflow: 'hidden',
+                            border: '1px solid rgba(148, 163, 184, 0.25)',
+                            background: '#070b14',
+                        }}
+                    >
+                        <div
+                            style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '0.5rem 0.75rem',
+                                padding: '0.65rem 0.85rem',
+                                background: 'rgba(15, 23, 42, 0.9)',
+                                borderBottom: '1px solid rgba(148, 163, 184, 0.18)',
+                            }}
+                        >
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem 0.75rem' }}>
+                                <span className="standby-badge mono">
+                                    {isRaceFinished
+                                        ? 'FINISHED'
+                                        : isBufferingAhead
+                                            ? 'BUFFERING'
+                                            : isStreamComplete
+                                                ? 'FULL REPLAY'
+                                                : 'LIVE STREAM'}
+                                </span>
+                                <span className="strong">{selectedRace.raceName}</span>
+                            </div>
+
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    gap: '0.35rem 0.65rem',
+                                    fontSize: '0.82rem',
+                                }}
+                            >
+                                <span className="mono dim">
+                                    {raceTimeRange ? `Start: ${formatUtcClock(raceTimeRange.startMs)}` : ''}
+                                </span>
+                                <span className="mono strong" style={{ color: '#38bdf8' }}>
+                                    {formatUtcClock(playbackMs)}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div
+                            ref={stageRef}
+                            className="fallback-canvas"
+                            style={{
+                                position: 'relative',
+                                height: 'clamp(280px, 56vw, 540px)',
+                                overflow: 'hidden',
+                                userSelect: 'none',
+                                borderRadius: 0,
+                                border: 'none',
+                            }}
+                        >
+                            <div className="fallback-grid-overlay" />
+
+                            {projection && (
+                                <svg
+                                    width={stageSize.width}
+                                    height={stageSize.height}
+                                    viewBox={`0 0 ${stageSize.width} ${stageSize.height}`}
+                                    style={{
+                                        position: 'absolute',
+                                        inset: 0,
+                                    }}
+                                >
+                                    {staticTrackLayer}
+
+                                    <g>
+                                        {livePositions.map((pos) => {
+                                            const { px, py } = projection.toPixel(pos.x, pos.y);
+                                            const attached = attachedCars[pos.driverNumber];
+                                            const dotColor = getDriverColor(pos.driverNumber);
+                                            const isSelected = selectedModalDriverNumber === pos.driverNumber;
+
+                                            return (
+                                                <g
+                                                    key={pos.driverNumber}
+                                                    transform={`translate(${px.toFixed(1)}, ${py.toFixed(1)})`}
+                                                    onClick={() => setSelectedModalDriverNumber(pos.driverNumber)}
+                                                    style={{
+                                                        cursor: 'pointer',
+                                                        opacity: pos.inactive ? 0.45 : 1,
+                                                    }}
+                                                >
+                                                    <rect
+                                                        x={-14}
+                                                        y={-25}
+                                                        width={28}
+                                                        height={14}
+                                                        rx={3}
+                                                        fill="rgba(15, 23, 42, 0.92)"
+                                                        stroke={attached ? '#e10600' : dotColor}
+                                                        strokeWidth={1}
+                                                    />
+                                                    <text
+                                                        x={0}
+                                                        y={-15}
+                                                        textAnchor="middle"
+                                                        fill="#f8fafc"
+                                                        fontSize={10}
+                                                        fontWeight={700}
+                                                        fontFamily="monospace"
+                                                    >
+                                                        {pos.driverNumber}
+                                                    </text>
+
+                                                    <circle
+                                                        cx={0}
+                                                        cy={0}
+                                                        r={isSelected ? 8.5 : 7}
+                                                        fill={dotColor}
+                                                        stroke={isSelected ? '#ffffff' : '#0f172a'}
+                                                        strokeWidth={isSelected ? 2.5 : 2}
+                                                    />
+                                                </g>
+                                            );
+                                        })}
+                                    </g>
+                                </svg>
+                            )}
+                        </div>
+
+                        {raceTimeRange && (
+                            <div
+                                style={{
+                                    padding: '0.75rem 0.85rem 0.9rem',
+                                    background: 'rgba(15, 23, 42, 0.96)',
+                                    borderTop: '1px solid rgba(148, 163, 184, 0.2)',
+                                    display: 'grid',
+                                    gap: '0.55rem',
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        flexWrap: 'wrap',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '0.65rem',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+                                        {!isRaceFinished && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-primary btn-sm"
+                                                onClick={() => setIsPlaying((prev) => !prev)}
+                                            >
+                                                {isPlaying ? 'Pause' : 'Play'}
+                                            </button>
+                                        )}
+
+                                        <select
+                                            value={playbackSpeed}
+                                            onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+                                            style={{ width: 'auto', flex: '0 0 auto', margin: 0, padding: '0.3rem 0.5rem', borderRadius: '6px' }}
+                                        >
+                                            <option value={1}>1x</option>
+                                            <option value={2}>2x</option>
+                                            <option value={5}>5x</option>
+                                            <option value={10}>10x</option>
+                                            <option value={25}>25x</option>
+                                        </select>
+
+                                        {isRaceFinished && finalStandings.length > 0 && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-cyan btn-sm"
+                                                onClick={() => setShowStandingsModal(true)}
+                                            >
+                                                Race results
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    <div
+                                        className="mono"
+                                        style={{
+                                            display: 'flex',
+                                            flexWrap: 'wrap',
+                                            alignItems: 'center',
+                                            gap: '0.35rem 0.85rem',
+                                            fontSize: '0.82rem',
+                                        }}
+                                    >
+                                        <span>{formatDuration(elapsedMs)}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="drivers-section">
+                        <h3>Race drivers ({drivers.length})</h3>
+                        {loadingDrivers ? (
+                            <p className="dim">Loading drivers lineup...</p>
+                        ) : drivers.length ? (
+                            <div className="drivers-grid">
+                                {drivers.map((driver) => {
+                                    const attached = attachedCars[driver.driverNumber];
+                                    const dotColor = getDriverColor(driver.driverNumber);
+                                    return (
+                                        <div
+                                            key={driver.id ?? driver.driverId ?? driver.driverNumber}
+                                            className="driver-card"
+                                            onClick={() => setSelectedModalDriverNumber(driver.driverNumber)}
+                                            style={{ cursor: 'pointer' }}
+                                        >
+                                            {attached && (
+                                                <img
+                                                    src={attached.previewUrl}
+                                                    alt={driver.fullName}
+                                                    className="driver-car-thumb"
+                                                />
+                                            )}
+                                            <div className="driver-card-body">
+                                                <div className="driver-card-top">
+                                                    {!attached && (
+                                                        <span
+                                                            style={{
+                                                                width: '10px',
+                                                                height: '10px',
+                                                                borderRadius: '50%',
+                                                                backgroundColor: dotColor,
+                                                                display: 'inline-block',
+                                                                marginRight: '6px',
+                                                                flexShrink: 0,
+                                                            }}
+                                                        />
+                                                    )}
+                                                    <span className="driver-num mono">#{driver.driverNumber}</span>
+                                                    <span className="driver-name">{driver.fullName}</span>
+                                                </div>
+                                                {attached?.team && (
+                                                    <span className="team-tag mono">{attached.team}</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <p className="dim">No drivers available for this race yet</p>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {showStandingsModal && finalStandings.length > 0 && selectedRace && (
+                <div
+                    onClick={() => setShowStandingsModal(false)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(2, 6, 23, 0.82)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '0.65rem',
+                        zIndex: 950,
+                    }}
+                >
+                    <div
+                        className="card"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            width: '100%',
+                            maxWidth: '680px',
+                            maxHeight: '90dvh',
+                            overflowY: 'auto',
+                            border: '1px solid rgba(148, 163, 184, 0.35)',
+                            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.78)',
+                        }}
+                    >
+                        <div
+                            style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'flex-start',
+                                gap: '0.75rem',
+                                marginBottom: '1rem',
+                                borderBottom: '1px solid rgba(148, 163, 184, 0.2)',
+                                paddingBottom: '0.75rem',
+                            }}
+                        >
+                            <div style={{ minWidth: 0 }}>
+                                <span className="standby-badge mono" style={{ marginBottom: '0.35rem', display: 'inline-block' }}>
+                                    FINAL CLASSIFICATION
+                                </span>
+                                <h3 style={{ margin: 0 }}>{selectedRace.raceName} Driver Standings</h3>
+                            </div>
+
+                            <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ flexShrink: 0 }}
+                                onClick={() => setShowStandingsModal(false)}
+                            >
+                                Close
+                            </button>
+                        </div>
+
+                        <div style={{ display: 'grid', gap: '0.45rem' }}>
+                            {finalStandings.map((row) => {
+                                const attached = attachedCars[row.driverNumber];
+                                const dotColor = getDriverColor(row.driverNumber);
+                                const podiumBg =
+                                    row.position === 1
+                                        ? '#facc15'
+                                        : row.position === 2
+                                            ? '#cbd5e1'
+                                            : row.position === 3
+                                                ? '#d97706'
+                                                : 'rgba(30, 41, 59, 0.9)';
+                                const podiumColor = row.position <= 3 ? '#0f172a' : '#f8fafc';
+
+                                return (
+                                    <div
+                                        key={row.driverNumber}
+                                        onClick={() => setSelectedModalDriverNumber(row.driverNumber)}
+                                        style={{
+                                            display: 'flex',
+                                            flexWrap: 'wrap',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: '0.45rem 0.65rem',
+                                            padding: '0.55rem 0.7rem',
+                                            borderRadius: '8px',
+                                            background:
+                                                row.position === 1
+                                                    ? 'rgba(250, 204, 21, 0.08)'
+                                                    : 'rgba(15, 23, 42, 0.7)',
+                                            border:
+                                                row.position === 1
+                                                    ? '1px solid rgba(250, 204, 21, 0.35)'
+                                                    : '1px solid rgba(148, 163, 184, 0.16)',
+                                            cursor: 'pointer',
+                                            opacity: row.dnf ? 0.65 : 1,
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0, flex: '1 1 auto' }}>
+                                            <span
+                                                className="mono"
+                                                style={{
+                                                    width: '26px',
+                                                    height: '26px',
+                                                    borderRadius: '6px',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    fontWeight: 800,
+                                                    fontSize: '0.82rem',
+                                                    background: podiumBg,
+                                                    color: podiumColor,
+                                                    flexShrink: 0,
+                                                }}
+                                            >
+                                                {row.position}
+                                            </span>
+
+                                            {attached ? (
+                                                <img
+                                                    src={attached.previewUrl}
+                                                    alt={row.fullName}
+                                                    style={{
+                                                        width: '34px',
+                                                        height: '22px',
+                                                        objectFit: 'cover',
+                                                        borderRadius: '4px',
+                                                        border: '1px solid rgba(148, 163, 184, 0.3)',
+                                                        flexShrink: 0,
+                                                    }}
+                                                />
+                                            ) : (
+                                                <span
+                                                    style={{
+                                                        width: '11px',
+                                                        height: '11px',
+                                                        borderRadius: '50%',
+                                                        backgroundColor: dotColor,
+                                                        flexShrink: 0,
+                                                    }}
+                                                />
+                                            )}
+
+                                            <span className="mono dim">#{row.driverNumber}</span>
+                                            <span
+                                                className="strong"
+                                                style={{
+                                                    whiteSpace: 'nowrap',
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis',
+                                                }}
+                                            >
+                                                {row.fullName}
+                                            </span>
+                                            {row.teamName && row.teamName !== 'UNKNOWN' && (
+                                                <span className="team-tag mono">{row.teamName}</span>
+                                            )}
+                                        </div>
+
+                                        <span
+                                            className="mono"
+                                            style={{
+                                                fontSize: '0.8rem',
+                                                color: row.position === 1 ? '#facc15' : '#94a3b8',
+                                                flexShrink: 0,
+                                                marginLeft: 'auto',
+                                            }}
+                                        >
+                                            {row.gapLabel}
+                                        </span>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {selectedModalDriverNumber !== null && (
+                <div
+                    onClick={() => setSelectedModalDriverNumber(null)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(2, 6, 23, 0.78)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '0.65rem',
+                        zIndex: 1000,
+                    }}
+                >
+                    <div
+                        className="card"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            width: '100%',
+                            maxWidth: '520px',
+                            maxHeight: '90dvh',
+                            overflowY: 'auto',
+                            border: '1px solid rgba(148, 163, 184, 0.35)',
+                            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7)',
+                        }}
+                    >
+                        <div
+                            style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '0.6rem',
+                                marginBottom: '1rem',
+                                borderBottom: '1px solid rgba(148, 163, 184, 0.2)',
+                                paddingBottom: '0.75rem',
+                            }}
+                        >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
+                                <span
+                                    className="mono"
+                                    style={{
+                                        padding: '0.2rem 0.55rem',
+                                        borderRadius: '6px',
+                                        background: '#e10600',
+                                        color: '#ffffff',
+                                        fontWeight: 700,
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    #{selectedModalDriverNumber}
+                                </span>
+                                <h3
+                                    style={{
+                                        margin: 0,
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                    }}
+                                >
+                                    {modalDriver?.fullName ?? `Driver #${selectedModalDriverNumber}`}
+                                </h3>
+                            </div>
+
+                            <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ flexShrink: 0 }}
+                                onClick={() => setSelectedModalDriverNumber(null)}
+                            >
+                                Close
+                            </button>
+                        </div>
+
+                        <div style={{ display: 'grid', gap: '1rem' }}>
+                            {modalCar?.previewUrl ? (
+                                <img
+                                    src={modalCar.previewUrl}
+                                    alt={modalDriver?.fullName ?? `Car #${selectedModalDriverNumber}`}
+                                    style={{
+                                        width: '100%',
+                                        maxHeight: '220px',
+                                        objectFit: 'cover',
+                                        borderRadius: '8px',
+                                        border: '1px solid rgba(148, 163, 184, 0.25)',
+                                    }}
+                                />
+                            ) : (
+                                <div
+                                    style={{
+                                        padding: '1rem',
+                                        borderRadius: '8px',
+                                        background: 'rgba(15, 23, 42, 0.6)',
+                                        border: '1px dashed rgba(148, 163, 184, 0.3)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.75rem',
+                                    }}
+                                >
+                                    <span
+                                        style={{
+                                            width: '16px',
+                                            height: '16px',
+                                            borderRadius: '50%',
+                                            backgroundColor: getDriverColor(selectedModalDriverNumber),
+                                            flexShrink: 0,
+                                        }}
+                                    />
+                                    <span className="dim">
+                                        No car photo uploaded for this driver
+                                    </span>
+                                </div>
+                            )}
+
+                            <div>
+                                <h4 style={{ marginBottom: '0.5rem' }}>Driver information</h4>
+                                <div className="vision-summary">
+                                    <div className="kv-row">
+                                        <span className="dim">Driver number</span>
+                                        <span className="mono">#{selectedModalDriverNumber}</span>
+                                    </div>
+                                    <div className="kv-row">
+                                        <span className="dim">Full name</span>
+                                        <span className="strong">
+                                            {modalDriver?.fullName ?? 'Unknown'}
+                                        </span>
+                                    </div>
+                                    {modalDriver?.broadcastName && (
+                                        <div className="kv-row">
+                                            <span className="dim">Broadcast Name</span>
+                                            <span className="mono">{modalDriver.broadcastName}</span>
+                                        </div>
+                                    )}
+                                    {modalDriver?.nameAcronym && (
+                                        <div className="kv-row">
+                                            <span className="dim">Code</span>
+                                            <span className="mono">{modalDriver.nameAcronym}</span>
+                                        </div>
+                                    )}
+                                    {modalDriver?.countryCode && (
+                                        <div className="kv-row">
+                                            <span className="dim">Country</span>
+                                            <span className="mono">{modalDriver.countryCode}</span>
+                                        </div>
+                                    )}
+                                    {(modalCar?.team || modalDriver?.teamName) && (
+                                        <div className="kv-row">
+                                            <span className="dim">Team</span>
+                                            <span className="strong">
+                                                {modalCar?.team ?? modalDriver?.teamName}
+                                            </span>
+                                        </div>
+                                    )}
+                                    {modalLivePos && (
+                                        <>
+                                            <div className="kv-row">
+                                                <span className="dim">Track coordinates</span>
+                                                <span className="mono">
+                                                    X: {Math.round(modalLivePos.x)}, Y: {Math.round(modalLivePos.y)}
+                                                </span>
+                                            </div>
+                                            <div className="kv-row">
+                                                <span className="dim">Telemetry timestamp</span>
+                                                <span className="mono">{modalLivePos.timestamp}</span>
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div>
+                                <h4 style={{ marginBottom: '0.5rem' }}>Car information</h4>
+                                {modalCar ? (
+                                    <div className="vision-summary">
+                                        <div className="kv-row">
+                                            <span className="dim">Team</span>
+                                            <span className="strong">{modalCar.team ?? 'Not detected'}</span>
+                                        </div>
+                                        <div className="kv-row">
+                                            <span className="dim">Vision model status</span>
+                                            <span className="mono">
+                                                {modalCar.status === 'FALLBACK' ? 'Not detected' : modalCar.status}
+                                            </span>
+                                        </div>
+                                        {modalCar.carNumber != null && (
+                                            <div className="kv-row">
+                                                <span className="dim">Car number</span>
+                                                <span className="mono">#{modalCar.carNumber}</span>
+                                            </div>
+                                        )}
+                                        {typeof modalCar.confidence === 'number' && (
+                                            <div className="kv-row">
+                                                <span className="dim">Confidence</span>
+                                                <span className="mono">
+                                                    {Math.round(modalCar.confidence * 100)}%
+                                                </span>
+                                            </div>
+                                        )}
+                                        {modalCar.liveryColors && modalCar.liveryColors.length > 0 && (
+                                            <div className="kv-row">
+                                                <span className="dim">Livery colors</span>
+                                                <span className="mono">{modalCar.liveryColors.join(', ')}</span>
+                                            </div>
+                                        )}
+                                        {modalCar.summary && (
+                                            <div className="kv-row">
+                                                <span className="dim">Summary</span>
+                                                <span style={{ fontSize: '0.8rem', lineHeight: 1.4, textAlign: 'right', maxWidth: '70%' }}>
+                                                    {modalCar.summary}
+                                                </span>
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <p className="dim">
+                                        Car image and recognition metadata have not been attached for this driver yet
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </section>
+    );
+}

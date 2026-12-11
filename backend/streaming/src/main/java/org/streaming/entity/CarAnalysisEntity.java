@@ -11,17 +11,18 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.UUID;
-import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import org.streaming.enums.AnalysisStatus;
 import org.streaming.enums.F1Team;
 
 @Entity
 @Getter
 @Setter
-@NoArgsConstructor(access = AccessLevel.PROTECTED)
+@NoArgsConstructor
 @Table(name = "car_analyses")
 public class CarAnalysisEntity {
     @Id
@@ -66,10 +67,20 @@ public class CarAnalysisEntity {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    @JdbcTypeCode(SqlTypes.BINARY)
+    @Column(name = "image_data", columnDefinition = "bytea")
+    private byte[] imageData;
+
+    @Column(name = "race_id")
+    private UUID raceId;
+
+    @Column(name = "driver_number")
+    private Long driverNumber;
+
     public CarAnalysisEntity(String fileName, String contentType, long fileSize, F1Team team,
                              Integer carNumber, String driver, double confidence, String resultJson,
                              AnalysisStatus status, String errorMessage, long processingTimeMs,
-                             LocalDateTime createdAt) {
+                             LocalDateTime createdAt, byte[] imageData, UUID raceId, Long driverNumber) {
         this.fileName = fileName;
         this.contentType = contentType;
         this.fileSize = fileSize;
@@ -82,6 +93,9 @@ public class CarAnalysisEntity {
         this.errorMessage = errorMessage;
         this.processingTimeMs = processingTimeMs;
         this.createdAt = createdAt;
+        this.imageData = imageData;
+        this.raceId = raceId;
+        this.driverNumber = driverNumber;
     }
 
     @Override

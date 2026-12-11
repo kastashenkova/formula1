@@ -22,9 +22,46 @@ public record CarAnalysisResponseDto(
         @JsonProperty("processing_time_ms")
         long processingTimeMs,
         @JsonProperty("created_at")
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        @JsonProperty("race_id")
+        UUID raceId,
+        @JsonProperty("driver_number")
+        Long driverNumber,
+        @JsonProperty("image_url")
+        String imageUrl
 ) {
+    public CarAnalysisResponseDto(
+            UUID id,
+            String fileName,
+            String contentType,
+            long fileSize,
+            CarRecognition result,
+            AnalysisStatus status,
+            String errorMessage,
+            long processingTimeMs,
+            LocalDateTime createdAt
+    ) {
+        this(
+                id,
+                fileName,
+                contentType,
+                fileSize,
+                result,
+                status,
+                errorMessage,
+                processingTimeMs,
+                createdAt,
+                null,
+                null,
+                null
+        );
+    }
+
     public static CarAnalysisResponseDto fromEntityAndResult(CarAnalysisEntity entity, CarRecognition result) {
+        String imageUrl = entity.getImageData() != null && entity.getImageData().length > 0
+                ? "/api/vision/cars/" + entity.getId() + "/image"
+                : null;
+
         return new CarAnalysisResponseDto(
                 entity.getId(),
                 entity.getFileName(),
@@ -34,21 +71,15 @@ public record CarAnalysisResponseDto(
                 entity.getStatus(),
                 entity.getErrorMessage(),
                 entity.getProcessingTimeMs(),
-                entity.getCreatedAt()
+                entity.getCreatedAt(),
+                entity.getRaceId(),
+                entity.getDriverNumber(),
+                imageUrl
         );
     }
 
     public static CarAnalysisResponseDto fromEntity(CarAnalysisEntity entity, JsonMapper jsonMapper) {
-        return new CarAnalysisResponseDto(
-                entity.getId(),
-                entity.getFileName(),
-                entity.getContentType(),
-                entity.getFileSize(),
-                jsonMapper.readValue(entity.getResultJson(), CarRecognition.class),
-                entity.getStatus(),
-                entity.getErrorMessage(),
-                entity.getProcessingTimeMs(),
-                entity.getCreatedAt()
-        );
+        CarRecognition result = jsonMapper.readValue(entity.getResultJson(), CarRecognition.class);
+        return fromEntityAndResult(entity, result);
     }
 }

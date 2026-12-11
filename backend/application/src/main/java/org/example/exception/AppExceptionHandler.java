@@ -36,10 +36,7 @@ import org.identity.exception.InvalidVerificationStrategyException;
 import org.identity.exception.InvalidUserStateException;
 import org.identity.exception.DuplicateWebhookException;
 import org.processing.exception.DuplicateBatchException;
-import org.streaming.exception.DuplicateRaceException;
-import org.streaming.exception.RaceNotFound;
-import org.streaming.exception.ExternalHTTPError;
-import org.streaming.exception.InvalidImageException;
+import org.streaming.exception.*;
 
 @RestControllerAdvice(annotations = RestController.class)
 public class AppExceptionHandler {
@@ -202,6 +199,19 @@ public class AppExceptionHandler {
                 "Invalid business state",
                 IDENTITY_MODULE,
                 "invalid-state",
+                ex.getMessage()
+        );
+    }
+
+    @ExceptionHandler(InvalidRaceImportDataStatusException.class)
+    public ProblemDetail handleInvalidImportStatus(
+            InvalidRaceImportDataStatusException ex
+    ) {
+        return buildProblemDetail(
+                HttpStatus.UNPROCESSABLE_CONTENT,
+                "Invalid business status",
+                STREAMING_MODULE,
+                "invalid-status",
                 ex.getMessage()
         );
     }

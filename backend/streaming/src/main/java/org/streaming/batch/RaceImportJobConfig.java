@@ -12,9 +12,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.batch.autoconfigure.BatchTaskExecutor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.retry.RetryTemplate;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.streaming.clients.RaceHTTPClient;
@@ -51,7 +51,6 @@ public class RaceImportJobConfig {
                 .next(verifyTelemetryStep)
                 .build();
     }
-
 
     @Bean
     public Step fetchDriversStep(JobRepository jobRepository,
@@ -132,8 +131,9 @@ public class RaceImportJobConfig {
                 .multiplier(2)
                 .predicate(e -> e instanceof ExternalHTTPError error && error.isRetryable())
                 .build());
-        return new DriverTelemetryTasklet(raceHTTPClient, driverRepository, deadLetterRepository, retryTemplate,
-                sessionKey.intValue(), UUID.fromString(driverId), driverNumber, requestDelayMs, deadLetterBackoff);
+        return new DriverTelemetryTasklet(raceHTTPClient, driverRepository, deadLetterRepository,
+                retryTemplate, sessionKey.intValue(), UUID.fromString(driverId), driverNumber,
+                requestDelayMs, deadLetterBackoff);
     }
 
     @Bean

@@ -1,6 +1,6 @@
 databaseChangeLog:
   - changeSet:
-      id: 18-add-import-status-to-races
+      id: 19-add-import-status-to-races
       author: formula1_team
       changes:
         - addColumn:

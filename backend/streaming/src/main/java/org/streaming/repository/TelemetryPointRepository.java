@@ -14,11 +14,8 @@ import org.streaming.entity.TelemetryPointEntity;
 @Repository
 public interface TelemetryPointRepository extends JpaRepository<TelemetryPointEntity, UUID> {
 
-    @Modifying
-    @Query("""
-            DELETE FROM TelemetryPointEntity p
-            WHERE p.driver.id IN (SELECT d.id FROM DriverEntity d WHERE d.race.raceId = :raceId)
-            """)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM TelemetryPointEntity t WHERE t.driver.race.raceId = :raceId")
     void deleteAllByRaceId(@Param("raceId") UUID raceId);
 
     @Query("""

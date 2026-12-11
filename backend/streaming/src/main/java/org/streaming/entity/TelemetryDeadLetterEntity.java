@@ -38,6 +38,7 @@ public class TelemetryDeadLetterEntity {
     private String status;
     @Column(nullable = false)
     private int attempts;
+    @Column(length = 1000)
     private String lastError;
     @Column(nullable = false)
     private LocalDateTime nextRetryAt;

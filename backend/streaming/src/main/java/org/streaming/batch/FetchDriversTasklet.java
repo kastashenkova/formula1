@@ -1,6 +1,7 @@
 package org.streaming.batch;
 
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,9 +10,7 @@ import org.springframework.batch.core.step.StepContribution;
 import org.springframework.batch.core.step.tasklet.Tasklet;
 import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.streaming.clients.RaceHTTPClient;
-import org.streaming.dto.DriverApiResponseDto;
 import org.streaming.entity.DriverEntity;
-import org.streaming.entity.RaceEntity;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.RaceRepository;
 
@@ -40,17 +39,24 @@ public class FetchDriversTasklet implements Tasklet {
         var drivers = raceHTTPClient.fetchDrivers(sessionKey);
         var race = raceRepository.getReferenceById(raceId);
 
-        var entities = drivers.stream()
-                .map(driver -> {
-                    var entity = driver.toEntity();
-                    entity.setRace(race);
-                    return entity;
-                })
-                .toList();
+        Map<Long, DriverEntity> uniqueDrivers = new LinkedHashMap<>();
+        for (var driverDto : drivers) {
+            var entity = driverDto.toEntity();
+            if (entity.getDriverNumber() == null) {
+                continue;
+            }
+            if (entity.getFullName() == null || entity.getFullName().isBlank()) {
+                entity.setFullName("Driver #" + entity.getDriverNumber());
+            }
+            entity.setRace(race);
+            uniqueDrivers.putIfAbsent(entity.getDriverNumber(), entity);
+        }
+
+        var entities = uniqueDrivers.values().stream().toList();
         driverRepository.saveAll(entities);
         contribution.incrementWriteCount(entities.size());
 
-        log.info("Fetched {} drivers for race {} (session {})", entities.size(), raceId, sessionKey);
+        log.info("Fetched {} unique drivers for race {} (session {})", entities.size(), raceId, sessionKey);
         return RepeatStatus.FINISHED;
     }
 }

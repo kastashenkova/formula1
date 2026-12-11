@@ -25,6 +25,7 @@ import org.streaming.dto.RaceResponseDto;
 import org.streaming.entity.RaceEntity;
 import org.streaming.enums.RaceImportStatus;
 import org.streaming.exception.DuplicateRaceException;
+import org.streaming.exception.InvalidRaceImportDataStatusException;
 import org.streaming.exception.RaceNotFound;
 import org.streaming.repository.DriverRepository;
 import org.streaming.repository.RaceRepository;
@@ -34,15 +35,13 @@ import org.streaming.service.RaceService;
 @Transactional
 @Validated
 public class RaceServiceImpl implements RaceService {
+    private static final String RACE_NOT_FOUND_MSG = "Race with id %s not found";
     private static final Logger log = LoggerFactory.getLogger(RaceServiceImpl.class);
+
     private final RaceRepository raceRepository;
-
     private final DriverRepository driverRepository;
-
     private final RaceHTTPClient raceHTTPClient;
-
     private final RaceImportJobRunner raceImportJobRunner;
-
     private final RaceDataCleaner raceDataCleaner;
 
     public RaceServiceImpl(RaceRepository raceRepository,
@@ -61,7 +60,8 @@ public class RaceServiceImpl implements RaceService {
     @Transactional(readOnly = true)
     public RaceResponseDto getRace(UUID raceId) {
         RaceEntity raceEntity = raceRepository.findByIdWithDetails(raceId)
-                .orElseThrow(() -> new EntityNotFoundException("Race with id: " + raceId + " not found"));
+                .orElseThrow(() -> new EntityNotFoundException(
+                        String.format(RACE_NOT_FOUND_MSG, raceId)));
 
         return RaceResponseDto.fromEntity(raceEntity);
     }
@@ -114,8 +114,12 @@ public class RaceServiceImpl implements RaceService {
     @Override
     @AuditAction(action = "RACE_DELETE")
     public void deleteRace(UUID id) {
-        if (!raceRepository.existsById(id)) {
-            throw new EntityNotFoundException("Race with id: " + id + " not found");
+        RaceEntity raceEntity = raceRepository.findById(id).orElseThrow(() ->
+                new EntityNotFoundException(String.format(RACE_NOT_FOUND_MSG, id)));
+
+        if (RaceImportStatus.PENDING.name().equals(raceEntity.getImportStatus())) {
+            throw new InvalidRaceImportDataStatusException(
+                    String.format("Race with id %s cannot be deleted while import is PENDING", id));
         }
 
         raceDataCleaner.deleteRace(id);
@@ -125,7 +129,8 @@ public class RaceServiceImpl implements RaceService {
     @Transactional(readOnly = true)
     public Page<DriverResponseDto> getDrivers(UUID raceId, Pageable pageable) {
         RaceEntity raceEntity = raceRepository.findById(raceId)
-                .orElseThrow(() -> new EntityNotFoundException("Race with id: " + raceId + " not found"));
+                .orElseThrow(() -> new EntityNotFoundException(
+                        String.format(RACE_NOT_FOUND_MSG, raceId)));
 
         return driverRepository.findByRaceOrderByFullName(raceEntity, pageable)
                 .map(DriverResponseDto::fromEntity);

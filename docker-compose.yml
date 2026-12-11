@@ -34,7 +34,7 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/formula1_dev
       DB_USERNAME: ${DOCKER_USERNAME:-postgres}
       DB_PASSWORD: ${DOCKER_PASS:?DOCKER_PASS is required}
-      FRONTEND_URL: http://localhost:3000
+      FRONTEND_URL: https://formula1-2026.web.app
       OLLAMA_BASE_URL: http://host.docker.internal:11434
     extra_hosts:
       - "host.docker.internal:host-gateway"
